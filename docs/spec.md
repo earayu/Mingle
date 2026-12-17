@@ -505,10 +505,13 @@ stateDiagram-v2
 | 恢复 | 重新打开会话，开始接收新消息，补发暂停期间到点的提醒 | 暂停卡片和 Agent 设置 → 运行、`mingle agent resume` | 本次新增 |
 | 删除 | 断开机器人，删除凭据和环境变量，保留文件夹 | Agent 设置 → 文件夹，原地确认、`mingle agent delete` | 已有 |
 | 修改角色、大脑、环境变量 | 下一条消息起生效，不打断正在做的事 | Agent 设置 | 已有 |
+| 中途换模型 | 下一条消息起生效，不打断正在做的事；用 `resume` 重开同一个 harness 会话，上下文保留；`default` 回到 harness 默认模型 | Agent 设置 → 大脑、`mingle agent model <agent> <model\|default>` | 新增 |
 | 重置会话 | 中止正在做的事，丢下当前 harness 会话，开一个新会话，Agent 从 `ROLE.md` 和 `MEMORY.md` 重新开始。主目录、消息记录、任务、提醒、连接都保留。用于会话卡住、上下文太乱或一再出错 | Agent 设置 → 运行，原地确认、`mingle agent reset` | 新增（MING-61） |
 | 复制诊断信息 | 一段纯文本：时间、Mingle/Node/系统版本、Agent ID、状态和失败类别、大脑及版本、模型、会话 ID、`MEMORY.md` 大小、用的是这台电脑的登录还是自己的凭据、正在进行的额度等待（到何时、恢复时间）、最后一条触发消息和最后一次回复的时间、各连接的平台和状态、最近 7 天各状态的消息数、未完成任务和提醒数。不含消息内容、联系人名字、凭据和环境变量的值 | `mingle agent diagnostics`，也嵌在"诊断问题"的提示词里 | 新增（MING-61） |
 | 诊断问题 | 一段交给本机 agent（Claude Code、Codex）的提示词，内含上面的诊断信息，让它查日志、对照源码找原因，经 owner 同意后提交 GitHub issue。只诊断和报告，不改代码、设置和数据，不开 PR。见下方"诊断问题" | Agent 设置 → 运行、`mingle agent diagnostics --prompt` | 新增（MING-84） |
 | 查看日志 | `mingle log [--agent <agent>] [--lines 200]`：直接读 `~/.mingle/logs/mingle.log` 的末尾，Mingle 没在运行时也能用；`--agent` 只留提到它的行（按整词匹配 ID、名字、slug 和它的连接 ID；Mingle 没在运行时只按给定的文字匹配）。桌面应用另记的 Mingle 错误输出（Node 的报错和崩溃堆栈，见 9.1）存在时附在后面，不过滤 | `mingle log` | 新增（MING-84） |
+
+**中途换模型**：和控制台"大脑"里的模型选择是同一个接口（`PATCH /v1/admin/agents/:id` 的 `model`，`null` 表示 harness 默认；CLI `mingle agent model <agent> <model|default>`），持久化到 `agents.model`。harness 不能在会话内热切换模型，所以 Mingle 用同一套 `resume` 重开：Agent 空闲时立即重开同一个 harness 会话，新模型在启动选项里，对话不丢；正在工作时（含同时改了多次）本轮不打断、用旧模型做完，结束后只重开一次，下一条消息用最后选定的模型，期间排队的消息和提醒不丢。暂停中只保存设置，恢复时用新模型打开原会话；换 harness 时同样从下一条消息起生效，但旧 harness 的会话不能恢复，按 4.1 开新会话。
 
 **排查顺序（借鉴 Raft 的恢复梯子）**：Agent 不回复时，先看"需要你处理"和状态；能叫停就叫停；仍不行再重置会话（重启 Mingle 通常重开同一会话，恢复不了时按 4.1 换新会话）；还不行就在"诊断问题"复制提示词，交给本机的 agent 查明原因并报告到 GitHub。重置不可撤销（旧会话不会再被恢复），所以在原地确认；Agent 正在工作时说明里多一句"重置会中止这件事"。重置同时作废旧会话的 CLI 授权（它留在后台的工作不能再发消息），旧会话之后再上报的事件一律丢弃，不会改动新会话的工作；已经投递未回复的消息标为"没有回复"，由 owner 在控制台重试或忽略；排队未投递的消息和提醒、系统消息留给新会话，额度等待也保留。暂停中的 Agent 重置只清掉会话 ID，恢复时开新会话。
 
@@ -528,7 +531,7 @@ stateDiagram-v2
 - **重启**：暂停状态存在 `agents.status = 'paused'`，Mingle 重启后不为它打开会话。
 - **桌面应用**：菜单栏里它的那一行显示"已暂停"，不算在线，不计入"N 个 Agent 在线"，也不为它保持唤醒。
 
-**接口**：`POST /v1/admin/agents/:id/pause`、`POST /v1/admin/agents/:id/resume`，返回 `{ changed }`，已经是目标状态时为 `false`，重复调用没有副作用。CLI：`mingle agent pause <agent>`、`mingle agent resume <agent>`。重置：`POST /v1/admin/agents/:id/reset`，返回 `{ ok: true }`；诊断：`GET /v1/admin/agents/:id/diagnostics`，返回 `{ text }`。诊断提示词：`GET /v1/admin/agents/:id/diagnosis-prompt`，返回 `{ text }`。
+**接口**：`POST /v1/admin/agents/:id/pause`、`POST /v1/admin/agents/:id/resume`，返回 `{ changed }`，已经是目标状态时为 `false`，重复调用没有副作用。CLI：`mingle agent pause <agent>`、`mingle agent resume <agent>`。重置：`POST /v1/admin/agents/:id/reset`，返回 `{ ok: true }`；模型：`PATCH /v1/admin/agents/:id` 的 `model`，CLI `mingle agent model <agent> <model|default>`；诊断：`GET /v1/admin/agents/:id/diagnostics`，返回 `{ text }`。诊断提示词：`GET /v1/admin/agents/:id/diagnosis-prompt`，返回 `{ text }`。
 
 **诊断问题（MING-84）**：Mingle 是开源项目，用户遇到问题时最省事的路径是让本机已有的 agent 去查，而不是让用户自己读日志、写 issue。提示词（`src/core/diagnose.ts`）让 agent 依次：
 
