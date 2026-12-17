@@ -796,6 +796,21 @@ async function adminCommand(group: string, action: string | undefined, args: str
       print(status.agents, () => status.agents.map(agentLine).join("\n") || "no agents");
       return true;
     }
+    case "agent model": {
+      const usage = "usage: mingle agent model <agent> <model|default>";
+      const id = need(args[0], "agent_required", usage);
+      const choice = need(args[1], "model_required", usage).trim();
+      if (!choice) throw new CliError("model_required", usage);
+      const agent = await adminClient()<AgentView>("PATCH", `/v1/admin/agents/${id}`, {
+        model: choice === "default" ? null : choice,
+      });
+      print(agent, () =>
+        agent.model
+          ? `model set to ${agent.model}; it applies from the next message`
+          : "model set to the harness default; it applies from the next message",
+      );
+      return true;
+    }
     case "agent role": {
       const id = need(args[0], "agent_required", "usage: mingle agent role <agent> <<'ROLE' ... ROLE");
       const role = flags["role-file"] ? readFileSync(flags["role-file"], "utf8") : await readStdin();
@@ -925,6 +940,7 @@ interface AgentView {
   slug: string;
   name: string;
   harness: string;
+  model: string | null;
   status: string;
   statusDetail: string | null;
   home: string;
@@ -1129,6 +1145,8 @@ For the owner:
   mingle status                            agents and their connections
   mingle harnesses                         harnesses installed on this computer
   mingle agent create --name <n> --harness <id> [--model <m>] [--role <text> | --role-file <path>]
+  mingle agent model <agent> <model|default>
+                                           switch the model mid-session; the conversation is kept
   mingle agent role <agent>                replace ROLE.md from standard input
   mingle agent stop <agent>                stop what it is doing now
   mingle agent pause <agent>               stop it and take no messages until resumed

@@ -3,6 +3,10 @@
 Each version's section is its release notes, and what the update window shows.
 Releases are cut as described in [docs/releasing.md](docs/releasing.md).
 
+## Unreleased
+
+- Added `mingle agent model <agent> <model|default>` to switch an agent's model mid-session. The change takes effect from the next message, keeps the same conversation by resuming the harness session, and waits for a running turn to finish instead of interrupting it.
+
 ## 0.4.22
 
 - In Telegram, Discord and Slack groups, an agent can now hand work to another agent by @mentioning it in its live reply. Because these replies arrive as an edit of the "Thinking…" placeholder, the mentioned agent used to see the message but never wake up. Mingle now delivers the first explicit @mention in an edited bot reply, with the usual permission checks and the bot-to-bot loop limit. Replies between bots no longer @mention each other automatically, so an ordinary answer doesn't start a new handoff.
