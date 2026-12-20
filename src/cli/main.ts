@@ -64,6 +64,8 @@ const OPTIONS = {
   lines: { type: "string" },
   prompt: { type: "boolean" },
   bypass: { type: "string" },
+  unbound: { type: "boolean" },
+  platform: { type: "string" },
 } as const;
 
 type Flags = ReturnType<typeof parse>["values"];
@@ -841,6 +843,58 @@ async function adminCommand(group: string, action: string | undefined, args: str
     case "log":
       await showLog(flags);
       return true;
+    case "bot list": {
+      const qs = new URLSearchParams();
+      if (flags.unbound) qs.set("unbound", "1");
+      if (flags.platform) qs.set("platform", flags.platform);
+      const suffix = qs.size ? `?${qs.toString()}` : "";
+      const result = await adminClient()<{
+        connections: {
+          id: string;
+          platform: string;
+          bot: string | null;
+          state: string;
+          agentId: string | null;
+          agentSlug: string | null;
+          agentName: string | null;
+        }[];
+      }>("GET", `/v1/admin/connections${suffix}`);
+      print(result.connections, () =>
+        result.connections.length
+          ? result.connections
+              .map(
+                (c) =>
+                  `${c.id}  ${c.platform}  ${c.bot ?? "-"}  ${c.state}  ${c.agentSlug ? `-> ${c.agentName} (${c.agentSlug})` : "(unbound)"}`,
+              )
+              .join("\n")
+          : "no bots",
+      );
+      return true;
+    }
+    case "bot bind": {
+      const usage = "usage: mingle bot bind <connection-id> <agent>";
+      const connectionId = need(args[0], "connection_required", usage);
+      const agentId = need(args[1], "agent_required", usage);
+      const result = await adminClient()<{
+        id: string;
+        platform: string;
+        bot: string | null;
+        agentSlug: string | null;
+        agentName: string | null;
+      }>("POST", `/v1/admin/connections/${connectionId}/bind`, { agentId });
+      print(result, () => `bound ${result.id} (${result.platform}) to ${result.agentName} (${result.agentSlug})`);
+      return true;
+    }
+    case "bot unbind": {
+      const usage = "usage: mingle bot unbind <connection-id>";
+      const connectionId = need(args[0], "connection_required", usage);
+      const result = await adminClient()<{ id: string; platform: string; bot: string | null }>(
+        "POST",
+        `/v1/admin/connections/${connectionId}/unbind`,
+      );
+      print(result, () => `unbound ${result.id} (${result.platform}) to bot pool`);
+      return true;
+    }
     case "agent delete": {
       const id = need(args[0], "agent_required", "usage: mingle agent delete <agent> [--remove-home]");
       await adminClient()("DELETE", `/v1/admin/agents/${id}${flags["remove-home"] ? "?removeHome=1" : ""}`);
@@ -1149,6 +1203,10 @@ For the owner:
   mingle handoff prompt <agent>            the prompt to give that conversation
   mingle connect <agent> telegram          bot token on standard input
   mingle disconnect <connection-id>
+  mingle bot list [--unbound] [--platform <p>]
+                                           list IM bots and which agent each is bound to
+  mingle bot bind <connection-id> <agent>  bind or rebind an IM bot to an agent (1:1)
+  mingle bot unbind <connection-id>        unbind an IM bot back to the bot pool
 
 For agents (inside a session):
   mingle message reply <msg> | send --to <chat|contact> | read <chat> | search <words>

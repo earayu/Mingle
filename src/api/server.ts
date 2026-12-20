@@ -1620,8 +1620,75 @@ export function createApi(mingle: Mingle): Hono<Env> {
   });
 
   app.delete("/v1/admin/agents/:id", async (c) => {
-    await mingle.deleteAgent(c.req.param("id"), c.req.query("removeHome") === "1");
+    await mingle.deleteAgent(c.req.param("id"), c.req.query("removeHome") === "1", {
+      removeConnections: c.req.query("removeConnections") === "1",
+    });
     return c.json({ ok: true });
+  });
+
+  app.get("/v1/admin/connections", (c) => {
+    const unboundOnly = c.req.query("unbound") === "1" || c.req.query("unbound") === "true";
+    const platform = c.req.query("platform") as Platform | undefined;
+    const list = (unboundOnly ? store.unboundConnections(platform) : store.connections())
+      .filter((n) => !mingle.isBuiltin(n) && (!platform || n.platform === platform))
+      .map((n) => {
+        const agent = n.agentId ? store.agent(n.agentId) : undefined;
+        return {
+          id: n.id,
+          platform: n.platform,
+          botId: n.botId,
+          bot: n.botName,
+          state: n.state,
+          detail: n.stateDetail,
+          agentId: n.agentId,
+          agentSlug: agent?.slug ?? null,
+          agentName: agent?.name ?? null,
+        };
+      });
+    return c.json({ connections: list });
+  });
+
+  app.post("/v1/admin/connections", async (c) => {
+    const body = await c.req.json<{
+      platform: Platform;
+      credentials: Record<string, string>;
+      agentId?: string | null;
+    }>();
+    const connection = await mingle.addConnection(body.agentId ?? null, body.platform, body.credentials);
+    return c.json({
+      id: connection.id,
+      platform: connection.platform,
+      bot: connection.botName,
+      state: connection.state,
+      agentId: connection.agentId,
+    });
+  });
+
+  app.post("/v1/admin/connections/:id/bind", async (c) => {
+    const body = await c.req.json<{ agentId?: string | null }>();
+    if (body.agentId === undefined) throw new MingleError("agent_required", "pass agentId (or null to unbind)");
+    const connection = mingle.bindConnection(c.req.param("id"), body.agentId);
+    const agent = connection.agentId ? store.agent(connection.agentId) : undefined;
+    return c.json({
+      id: connection.id,
+      platform: connection.platform,
+      bot: connection.botName,
+      state: connection.state,
+      agentId: connection.agentId,
+      agentSlug: agent?.slug ?? null,
+      agentName: agent?.name ?? null,
+    });
+  });
+
+  app.post("/v1/admin/connections/:id/unbind", (c) => {
+    const connection = mingle.unbindConnection(c.req.param("id"));
+    return c.json({
+      id: connection.id,
+      platform: connection.platform,
+      bot: connection.botName,
+      state: connection.state,
+      agentId: connection.agentId,
+    });
   });
 
   app.post("/v1/admin/agents/:id/connections", async (c) => {
