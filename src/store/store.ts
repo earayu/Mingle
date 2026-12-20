@@ -67,7 +67,7 @@ export interface EnvName {
 
 export interface Connection {
   id: string;
-  agentId: string;
+  agentId: string | null;
   platform: Platform;
   botId: string | null;
   botName: string | null;
@@ -289,14 +289,22 @@ export class Store {
       const version = Number.parseInt(file, 10);
       if (version <= current) continue;
       const sql = readFileSync(new URL(file, MIGRATIONS), "utf8");
+      const disableFk = sql.includes("-- pragma: foreign_keys=off");
+      if (disableFk) this.db.exec("PRAGMA foreign_keys = OFF;");
       this.db.exec("BEGIN");
       try {
         this.db.exec(sql);
+        if (disableFk) {
+          const violations = this.db.prepare("PRAGMA foreign_key_check").all();
+          if (violations.length > 0) throw new Error(`foreign key check failed after ${file}`);
+        }
         this.db.exec(`PRAGMA user_version = ${version}`);
         this.db.exec("COMMIT");
       } catch (error) {
         this.db.exec("ROLLBACK");
         throw error;
+      } finally {
+        if (disableFk) this.db.exec("PRAGMA foreign_keys = ON;");
       }
     }
     return current;
@@ -571,14 +579,14 @@ export class Store {
 
   // ------------------------------------------------------------- connections
 
-  createConnection(input: { agentId: string; platform: Platform; secretRef: string }): Connection {
+  createConnection(input: { agentId?: string | null; platform: Platform; secretRef: string }): Connection {
     const id = this.mint("connections", "n", 6);
     const t = this.now();
     this.db
       .prepare(
         "INSERT INTO connections (id, agent_id, platform, state, secret_ref, created_at, updated_at) VALUES (?, ?, ?, 'awaiting_credentials', ?, ?, ?)",
       )
-      .run(id, input.agentId, input.platform, input.secretRef, t, t);
+      .run(id, input.agentId ?? null, input.platform, input.secretRef, t, t);
     return this.connection(id) as Connection;
   }
 
@@ -592,6 +600,17 @@ export class Store {
       ? this.stmt("SELECT * FROM connections WHERE agent_id = ? ORDER BY created_at").all(agentId)
       : this.stmt("SELECT * FROM connections ORDER BY created_at").all();
     return (rows as Row[]).map(toConnection);
+  }
+
+  unboundConnections(platform?: Platform): Connection[] {
+    const rows = platform
+      ? this.stmt("SELECT * FROM connections WHERE agent_id IS NULL AND platform = ? ORDER BY created_at").all(platform)
+      : this.stmt("SELECT * FROM connections WHERE agent_id IS NULL AND platform <> 'local' ORDER BY created_at").all();
+    return (rows as Row[]).map(toConnection);
+  }
+
+  bindConnection(id: string, agentId: string | null): void {
+    this.db.prepare("UPDATE connections SET agent_id = ?, updated_at = ? WHERE id = ?").run(agentId, this.now(), id);
   }
 
   updateConnection(
@@ -2120,7 +2139,7 @@ function toHandoff(r: Row): Handoff {
 function toConnection(r: Row): Connection {
   return {
     id: String(r.id),
-    agentId: String(r.agent_id),
+    agentId: str(r.agent_id),
     platform: String(r.platform) as Platform,
     botId: str(r.bot_id),
     botName: str(r.bot_name),

@@ -3,6 +3,10 @@
 Each version's section is its release notes, and what the update window shows.
 Releases are cut as described in [docs/releasing.md](docs/releasing.md).
 
+## 0.5.0-alpha.1
+
+- Experimental preview: decouple IM bot connections from agents (1:1 dynamic binding and bot pool). External IM bots can now exist unbound, be bound or rebound between agents via `mingle bot list|bind|unbind` and `/v1/admin/connections`, and are recycled back to the bot pool when an agent is deleted.
+
 ## 0.4.24
 
 - When an agent's main conversation is idle but background tasks are still running or queued, the console sidebar, page header, desktop menu and `mingle` CLI now show the working indicator with the running and queued count, instead of a misleading "Idle". Paused, offline and unreachable agents no longer show stale counts.

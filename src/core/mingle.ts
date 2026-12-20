@@ -1050,13 +1050,19 @@ export class Mingle {
     })();
   }
 
-  async deleteAgent(idOrSlug: string, removeHome: boolean): Promise<void> {
+  async deleteAgent(idOrSlug: string, removeHome: boolean, options?: { removeConnections?: boolean }): Promise<void> {
     const agent = this.agent(idOrSlug);
     // From here on no check may start for this agent, and what runs is let go.
     this.deleting.add(agent.id);
     this.abortCheck(agent.id);
     try {
-      for (const connection of this.store.connections(agent.id)) await this.removeConnection(connection.id);
+      for (const connection of this.store.connections(agent.id)) {
+        if (this.isBuiltin(connection) || options?.removeConnections) {
+          await this.removeConnection(connection.id);
+        } else {
+          this.unbindConnection(connection.id);
+        }
+      }
       for (const { name } of this.store.envNames(agent.id)) {
         await this.options.secrets.delete(envRef(agent.id, name)).catch(() => {});
       }
@@ -1392,16 +1398,18 @@ export class Mingle {
   }
 
   /** Connect a bot with credentials (token-style platforms). QR onboarding goes through the console. */
-  /** Connect a bot with credentials (token-style platforms, or manual App ID / Secret). */
-  async addConnection(agentId: string, platform: Platform, credentials: Credentials): Promise<Connection> {
-    const agent = this.agent(agentId);
+  /** Connect a bot with credentials (token-style platforms, or manual App ID / Secret). Pass null agentId to add to the unbound bot pool. */
+  async addConnection(agentId: string | null, platform: Platform, credentials: Credentials): Promise<Connection> {
+    const agent = agentId ? this.agent(agentId) : undefined;
     if (platform !== "local" && this.store.proxySettings().mode === "system") {
       await this.refreshProxy(false).catch(() => {});
     }
     const abort = new AbortController();
-    for await (const event of this.channel(platform).onboard(credentials, abort.signal, { agentName: agent.name })) {
+    for await (const event of this.channel(platform).onboard(credentials, abort.signal, {
+      agentName: agent?.name ?? platform,
+    })) {
       if (event.kind === "failed") throw onboardingError(platform, event.code);
-      if (event.kind === "succeeded") return this.finishOnboarding(agent.id, platform, event);
+      if (event.kind === "succeeded") return this.finishOnboarding(agent?.id ?? null, platform, event);
     }
     throw new MingleError("onboarding_unknown", "the chat app did not finish connecting; try again");
   }
@@ -1503,7 +1511,7 @@ export class Mingle {
   }
 
   private async finishOnboarding(
-    agentId: string,
+    agentId: string | null,
     platform: Platform,
     event: Extract<OnboardingEvent, { kind: "succeeded" }>,
   ): Promise<Connection> {
@@ -1529,9 +1537,12 @@ export class Mingle {
         await this.reconnect(existing.id, event.credentials);
       }
       if (existing.agentId === agentId) return this.store.connection(existing.id) as Connection;
+      if (existing.agentId === null && agentId !== null) {
+        return this.bindConnection(existing.id, agentId);
+      }
       throw new MingleError(
         "bot_in_use",
-        `this bot is already connected to ${this.store.agent(existing.agentId)?.name ?? "another agent"}`,
+        `this bot is already connected to ${(existing.agentId ? this.store.agent(existing.agentId)?.name : null) ?? "another agent"}`,
       );
     }
     await this.options.secrets.set(secretRef, JSON.stringify(event.credentials));
@@ -1540,9 +1551,12 @@ export class Mingle {
     const raced = findExisting();
     if (raced) {
       if (raced.agentId === agentId) return this.store.connection(raced.id) as Connection;
+      if (raced.agentId === null && agentId !== null) {
+        return this.bindConnection(raced.id, agentId);
+      }
       throw new MingleError(
         "bot_in_use",
-        `this bot is already connected to ${this.store.agent(raced.agentId)?.name ?? "another agent"}`,
+        `this bot is already connected to ${(raced.agentId ? this.store.agent(raced.agentId)?.name : null) ?? "another agent"}`,
       );
     }
     const connection = this.store.createConnection({ agentId, platform, secretRef });
@@ -1556,7 +1570,7 @@ export class Mingle {
     // The platform did not say who set the bot up: whoever sends it this code becomes its owner.
     else if (this.channel(platform).directMessages !== false) this.issueClaim(connection.id);
     await this.reconnect(connection.id, event.credentials);
-    if (event.ownerId)
+    if (event.ownerId && agentId)
       void this.greetOwner(connection.id, event.ownerId).catch((error) =>
         this.log(`greeting failed: ${(error as Error).message}`),
       );
@@ -1567,8 +1581,8 @@ export class Mingle {
   private async greetOwner(connectionId: string, ownerId: string): Promise<void> {
     const connection = this.store.connection(connectionId);
     const live = this.live.get(connectionId);
-    const agent = connection && this.store.agent(connection.agentId);
-    if (!live?.messageUser || !agent || connection.state !== "connected") return;
+    const agent = connection?.agentId ? this.store.agent(connection.agentId) : undefined;
+    if (!connection || !live?.messageUser || !agent || connection.state !== "connected") return;
     const chinese = ["wechat", "wecom", "feishu", "dingtalk", "qq"].includes(connection.platform);
     const text = live.ownerOnly
       ? chinese
@@ -1620,6 +1634,48 @@ export class Mingle {
     this.store.updateConnection(connectionId, { claimCode: claim.code, claimExpiresAt: claim.expiresAt });
     this.claimMisses.delete(connectionId);
     return claim;
+  }
+
+  /**
+   * Bind or rebind an external IM bot connection to an agent (1:1). Passing null unbinds it
+   * back into the bot pool without disconnecting or deleting credentials/chats.
+   */
+  bindConnection(connectionId: string, agentIdOrSlug: string | null): Connection {
+    const connection = this.store.connection(connectionId);
+    if (!connection) throw notFound("connection", connectionId);
+    if (this.isBuiltin(connection)) {
+      throw new MingleError("builtin_connection", "the console private chat cannot be rebound", 400);
+    }
+    if (agentIdOrSlug === null) return this.unbindConnection(connectionId);
+    const target = this.agent(agentIdOrSlug);
+    if (connection.agentId === target.id) return connection;
+    this.clearConnectionHearing(connection.id);
+    this.store.bindConnection(connection.id, target.id);
+    this.log(`connection ${connection.id} (${connection.platform}) bound to ${target.slug}`);
+    return this.store.connection(connection.id) as Connection;
+  }
+
+  /** Unbind an external IM bot connection back into the bot pool, keeping its credentials and chats. */
+  unbindConnection(connectionId: string): Connection {
+    const connection = this.store.connection(connectionId);
+    if (!connection) throw notFound("connection", connectionId);
+    if (this.isBuiltin(connection)) {
+      throw new MingleError("builtin_connection", "the console private chat cannot be unbound", 400);
+    }
+    if (connection.agentId === null) return connection;
+    this.clearConnectionHearing(connection.id);
+    this.store.bindConnection(connection.id, null);
+    this.log(`connection ${connection.id} (${connection.platform}) unbound to bot pool`);
+    return this.store.connection(connection.id) as Connection;
+  }
+
+  /** Drop pending overhear timers for chats on a connection that is changing hands. */
+  private clearConnectionHearing(connectionId: string): void {
+    for (const [chatId, waiting] of this.hearing) {
+      if (this.store.chat(chatId)?.connectionId !== connectionId) continue;
+      clearTimeout(waiting.timer);
+      this.hearing.delete(chatId);
+    }
   }
 
   async removeConnection(connectionId: string): Promise<void> {
@@ -2013,20 +2069,22 @@ export class Mingle {
           mentioned: inbound.mentioned ?? (chat.kind !== "dm" && inbound.addressedToBot),
           hops: this.botHops.hops(chat.id),
         });
-    const triggers = decision === "wake";
+    const agentId = connection.agentId;
+    const triggers = agentId !== null && decision === "wake";
     // Who may put the agent to work (docs/spec.md 4.7). Only a trigger needs letting in: background
     // is stored as it always was.
     const group = chat.kind === "dm" ? undefined : (parent ?? chat);
-    const verdict = triggers
-      ? gate({
-          trust: this.channel(connection.platform).trust ?? "public",
-          askAll: this.store.agent(connection.agentId)?.askAll ?? false,
-          isOwner: owner,
-          chatKind: chat.kind,
-          contact: contact.access ?? this.linkedAccess(contact),
-          group: group?.access ?? null,
-        })
-      : "deliver";
+    const verdict =
+      triggers && agentId !== null
+        ? gate({
+            trust: this.channel(connection.platform).trust ?? "public",
+            askAll: this.store.agent(agentId)?.askAll ?? false,
+            isOwner: owner,
+            chatKind: chat.kind,
+            contact: contact.access ?? this.linkedAccess(contact),
+            group: group?.access ?? null,
+          })
+        : "deliver";
     const accepted = triggers && verdict !== "drop";
     let message: Message | undefined;
     if (edit) {
@@ -2061,13 +2119,15 @@ export class Mingle {
     if (!message || inbound.earlier) return; // Delivered before, or the group's past.
     if (chat.kind !== "dm") this.roster(connectionId, chat.id, inbound.chat);
     if (!bot) this.learnProfile(connectionId, contact);
+    // An unbound bot in the pool keeps recording history, but wakes no agent until bound.
+    if (!agentId) return;
     if (!bot) this.botHops.person(chat.id);
     else if (triggers) this.botHops.woke(chat.id);
     else if (decision === "brake" && this.botHops.braked(chat.id)) {
       // Said once, without quoting or naming the bot as a mention: that would only wake it again.
       const name = contactName(contact) ?? inbound.sender.name;
       void this.outbox
-        .send(connection.agentId, { chatId: chat.id, text: botBrakeNote(connection.platform, name), notice: true })
+        .send(agentId, { chatId: chat.id, text: botBrakeNote(connection.platform, name), notice: true })
         .catch((error) => this.log(`bot brake note failed: ${(error as Error).message}`));
     }
     if (decision === "background" && !bot && (parent ?? chat).listen) {
@@ -2084,30 +2144,30 @@ export class Mingle {
     if (group && group.access === null) {
       this.store.setChatAccess(group.id, "allowed");
       // The owner using the agent in a group lets the group in: what waited there goes through too.
-      if (owner) this.admit(connection.agentId, this.heldIn(connection.agentId, { group: group.id }));
+      if (owner) this.admit(agentId, this.heldIn(agentId, { group: group.id }));
     }
 
     const live = this.live.get(connectionId);
 
-    if (this.paused.has(connection.agentId)) {
+    if (this.paused.has(agentId)) {
       // Not handed to the agent, and not kept for later: the person hears once per chat that it is paused.
       this.store.moveInbound([message.id], "pause");
       // The console says so itself, beside the private chat.
       if (this.pauseNoted.has(chat.id) || this.isBuiltin(connection)) return;
       this.pauseNoted.add(chat.id);
-      const name = this.store.agent(connection.agentId)?.name ?? "";
+      const name = this.store.agent(agentId)?.name ?? "";
       void this.outbox
-        .send(connection.agentId, { chatId: chat.id, text: pausedNote(connection.platform, name), replyTo: message.id })
+        .send(agentId, { chatId: chat.id, text: pausedNote(connection.platform, name), replyTo: message.id })
         .catch((error) => this.log(`paused note failed: ${(error as Error).message}`));
       return;
     }
 
     if (inbound.text.trim() === "/stop" && inbound.sender.id === ownerId) {
       this.store.moveInbound([message.id], "reply");
-      for (const id of this.replies.openFor(connection.agentId)) this.replies.settle(id, "stopped");
-      void this.stopAgent(connection.agentId).then((stopped) =>
+      for (const id of this.replies.openFor(agentId)) this.replies.settle(id, "stopped");
+      void this.stopAgent(agentId).then((stopped) =>
         this.outbox
-          .send(connection.agentId, {
+          .send(agentId, {
             chatId: chat.id,
             text: stopNote(connection.platform, stopped),
             replyTo: message.id,
@@ -2126,18 +2186,18 @@ export class Mingle {
     const place = parent ?? chat;
     if (place.kind === "group" && place.listen && place.hearPace.kind === "muted") {
       this.store.setChatHearPace(place.id, { kind: "auto" });
-      this.runtimes.get(connection.agentId)?.enqueueText(formatUnmuted(place.id));
-      this.log(`${connection.agentId}: ${place.id} hears everything again, someone addressed the agent there`);
+      this.runtimes.get(agentId)?.enqueueText(formatUnmuted(place.id));
+      this.log(`${agentId}: ${place.id} hears everything again, someone addressed the agent there`);
     }
     // Auto-mention only human askers. Naming a bot in a live reply would hand the turn right back.
     const senderId = bot ? "" : inbound.sender.id;
     // A follow-up about work a line is doing goes straight to that line (docs/spec.md 4.13).
-    const line = this.lineFor(connection.agentId, chat, quoted);
+    const line = this.lineFor(agentId, chat, quoted);
     if (line) {
       if (live) {
         this.replies.open({
           messageId: message.id,
-          agentId: connection.agentId,
+          agentId,
           scope: lineScope(line.id),
           platform: connection.platform,
           chat: inbound.chat,
@@ -2154,7 +2214,7 @@ export class Mingle {
     if (live) {
       this.replies.open({
         messageId: message.id,
-        agentId: connection.agentId,
+        agentId,
         platform: connection.platform,
         chat: inbound.chat,
         platformMessageId: inbound.platformId,
@@ -2162,7 +2222,7 @@ export class Mingle {
         connection: live,
       });
     }
-    this.runtimes.get(connection.agentId)?.enqueueMessage(message.id);
+    this.runtimes.get(agentId)?.enqueueMessage(message.id);
   }
 
   /**
@@ -2178,10 +2238,11 @@ export class Mingle {
     owner: boolean,
     message: Message,
   ): void {
-    if (this.stopping || this.paused.has(connection.agentId)) return;
+    const agentId = connection.agentId;
+    if (!agentId || this.stopping || this.paused.has(agentId)) return;
     const verdict = gate({
       trust: this.channel(connection.platform).trust ?? "public",
-      askAll: this.store.agent(connection.agentId)?.askAll ?? false,
+      askAll: this.store.agent(agentId)?.askAll ?? false,
       isOwner: owner,
       chatKind: chat.kind,
       contact: contact.access ?? this.linkedAccess(contact),
@@ -2192,7 +2253,7 @@ export class Mingle {
     if (group.hearPace.kind === "muted") return;
     const now = Date.now();
     this.syncSpoken(chat.id, group.id);
-    const agent = this.store.agent(connection.agentId);
+    const agent = this.store.agent(agentId);
     const senderId = message.senderId ?? contact.platformId;
     const plan = this.book.observe({
       chatId: chat.id,
@@ -2204,12 +2265,12 @@ export class Mingle {
       owner,
       tier: this.tierOf(group, now),
       ...(group.hearPace.kind === "every" ? { everyMs: group.hearPace.ms } : {}),
-      handling: this.runtimes.get(connection.agentId)?.handling(chat.id, senderId) ?? false,
+      handling: this.runtimes.get(agentId)?.handling(chat.id, senderId) ?? false,
     });
     const waiting = this.hearing.get(chat.id);
     // A line that rides along leaves the stretch's time as it was.
     if (waiting && !plan.reset) return;
-    this.hearAt(connection.agentId, chat.id, plan.dueAt, now);
+    this.hearAt(agentId, chat.id, plan.dueAt, now);
   }
 
   /** (Re)set the timer that hands a chat's stretch to the agent. */
@@ -2573,8 +2634,8 @@ export class Mingle {
     });
     if (message) this.store.moveInbound([message.id], "reply");
     // What the new owner wrote before claiming waited as a stranger's; it goes through now.
-    this.admit(connection.agentId, this.heldIn(connection.agentId, { contact }));
-    const name = this.store.agent(connection.agentId)?.name ?? "";
+    if (connection.agentId) this.admit(connection.agentId, this.heldIn(connection.agentId, { contact }));
+    const name = (connection.agentId ? this.store.agent(connection.agentId)?.name : null) ?? connection.botName ?? "";
     this.note(connection.id, chat, accessText(connection.platform).claimed(name), message?.id);
     return true;
   }
@@ -2585,7 +2646,9 @@ export class Mingle {
    * their own chat with the bot. The console lists it under "Needs you" either way.
    */
   private asked(connection: Connection, chat: Chat, group: Chat | undefined, contact: Contact, message: Message): void {
-    const held = this.heldIn(connection.agentId, group ? { group: group.id } : { contact });
+    const agentId = connection.agentId;
+    if (!agentId) return;
+    const held = this.heldIn(agentId, group ? { group: group.id } : { contact });
     if (held.length !== 1) return;
     this.log(
       `${connection.platform}: holding a message from ${group ? `group ${group.id}` : `contact ${contact.id}`} for the owner`,
@@ -2595,7 +2658,7 @@ export class Mingle {
     const ownerId = connection.ownerId;
     if (!ownerId) return;
     const note = text.askOwner({
-      agent: this.store.agent(connection.agentId)?.name ?? "",
+      agent: this.store.agent(agentId)?.name ?? "",
       sender: contact.alias || contact.name,
       group: group ? (group.name ?? "") : null,
       body: message.body,
