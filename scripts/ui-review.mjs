@@ -629,16 +629,13 @@ try {
     // Alex answered long ago (m02/m04): no onboarding card.
     agent: (dom, zh) => {
       assert.ok(dom.includes("Saturday") || dom.includes("周六晴"), "agent activity did not render");
-      // A group that hears everything: the tier the owner picked, the names it is called by, what it does now.
-      assert.ok(dom.includes(zh ? "在聊时回得多快" : "Keeping up in a conversation"), "hearing tier missing");
+      // The activity is for reading: a group's settings are one click away, not laid out in it.
       assert.ok(
-        dom.includes(zh ? "省：最多攒 2 次快速查看" : "Save: up to 2 quick looks"),
-        "picked tier not explained",
+        !dom.includes(zh ? "在聊时回得多快" : "Keeping up in a conversation"),
+        "group settings in the activity",
       );
-      assert.ok(dom.includes(zh ? "群里怎么叫它" : "What the group calls it"), "group names missing");
-      assert.ok(dom.includes(zh ? "机器人连续唤醒上限" : "Consecutive bot turns"), "bot turn limit missing");
-      assert.ok(dom.includes("Xiangshan Leader"), "a group name is not shown");
-      assert.ok(dom.includes(zh ? "在旁听" : "Listening in"), "hearing status missing");
+      assert.ok(!dom.includes(zh ? "机器人连续唤醒上限" : "Consecutive bot turns"), "bot turn limit in the activity");
+      assert.ok(dom.includes(zh ? 'title="群设置"' : 'title="Group settings"'), "group settings link missing");
       assert.ok(dom.includes(zh ? "工作中 · 2 件事" : "Working · 2 tasks"), "work under way not counted");
       assert.ok(dom.includes(zh ? "排队中" : "Queued"), "queued work not shown");
       assert.ok(!dom.includes(zh ? "上手" : "Getting started"), "answered agent still shows onboarding");

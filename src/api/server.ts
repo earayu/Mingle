@@ -1091,6 +1091,35 @@ export function createApi(mingle: Mingle): Hono<Env> {
   });
 
   /**
+   * Every group the agent is in, for its settings (DESIGN.md "群聊"): quiet ones too, which the
+   * activity's latest conversations leave out. Groups the owner turned away are not listed: nothing
+   * said there reaches the agent. Most recently active first.
+   */
+  app.get("/v1/admin/agents/:id/groups", (c) => {
+    const agent = mingle.agent(c.req.param("id"));
+    return c.json(
+      store
+        .agentChats(agent.id)
+        .filter((chat) => chat.kind === "group" && chat.access !== "blocked")
+        .map((chat) => {
+          const settable = mingle.hasChannel(chat.platform) && Boolean(mingle.channel(chat.platform).groupMessages);
+          return {
+            chat: { id: chat.id, kind: chat.kind, name: chat.name },
+            platform: chat.platform,
+            connection: chat.connectionId,
+            // As in the conversations: null where the chat app only sends the bot what @s it.
+            listen: settable ? chat.listen : null,
+            hearing: settable && chat.listen ? mingle.hearingView(chat) : null,
+            botTurnLimit: chat.botTurnLimit,
+            // As in the conversations: only where the bot is connected and can show progress.
+            groupProgress: mingle.liveConnection(chat.connectionId)?.startLive ? chat.groupProgress : undefined,
+            latestAt: chat.lastAt,
+          };
+        }),
+    );
+  });
+
+  /**
    * The owner edits someone in the agent's address book: `name` names them, or the person they are
    * linked to (empty clears it); `note` writes the person's note; `bot` marks an account that is a
    * bot though the platform does not say so (docs/spec.md 4.2). Fields left out stay as they are.

@@ -69,6 +69,23 @@ describe("a group that hears everything", () => {
     expect(conversations.find((c) => c.chat.id === chat)?.listen).toBe(true);
   });
 
+  it("lists every group with its settings for the agent's settings page", async () => {
+    const r = await setup();
+    const chat = await groupOf(r);
+    type Listed = { chat: { id: string; kind: string }; listen: boolean | null; hearing: unknown; latestAt: number };
+    const off = (await r.admin("GET", `/v1/admin/agents/${r.agentId}/groups`)).json as Listed[];
+    expect(off).toHaveLength(1);
+    expect(off[0]).toMatchObject({ chat: { id: chat, kind: "group" }, listen: false, hearing: null, botTurnLimit: 5 });
+    expect(off[0]?.latestAt).toBeGreaterThan(0);
+    await r.admin("PUT", `/v1/admin/agents/${r.agentId}/chats/${chat}/listen`, { listen: true });
+    await r.admin("POST", `/v1/admin/agents/${r.agentId}/chats/${chat}/aliases`, { alias: "Buddy" });
+    const on = (await r.admin("GET", `/v1/admin/agents/${r.agentId}/groups`)).json as Listed[];
+    expect(on[0]).toMatchObject({ listen: true, hearing: { pace: "auto", aliases: ["Buddy"], tier: null } });
+    // A group the owner turned away reaches nobody: it has nothing to set.
+    await r.admin("POST", `/v1/admin/agents/${r.agentId}/chats/${chat}/access`, { access: "blocked" });
+    expect((await r.admin("GET", `/v1/admin/agents/${r.agentId}/groups`)).json).toEqual([]);
+  });
+
   it("does not hear a new group the owner has not let in", async () => {
     current = await rig(async () => {}, { hearing, trust: "public" });
     const r = current;
