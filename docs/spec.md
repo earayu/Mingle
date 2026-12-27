@@ -119,7 +119,8 @@ erDiagram
 - 应用重启后用 OAR 的 `resume` 恢复同一会话。
 - 上下文接近上限时由 harness 自身压缩；压缩前提示 Agent 更新 `MEMORY.md`。
 - **会话满了时换新会话。** harness 的压缩可能自己失败而不报错：Pi 在 100 万 token 窗口里到 `窗口 - reserveTokens`（98.4%）才压缩，把除最近 2 万 token 外的全部历史放进一次总结请求，这个请求本身就贴着窗口上限（按 pi-coding-agent 1.6 源码推算，未实测），压缩失败只发事件、不写会话记录；上下文再涨到离窗口不到约 4K token 时，pi-ai 把 `max_tokens` 压到 1，每轮回复只出 1 个 token 就被 `stop=length` 截断，溢出恢复的“压缩后重试”同样失败，Agent 再也答不出（earayu/Mingle#222）。所以 Mingle 自己看三个信号：harness 报告压缩失败（OAR 的 `compaction_ended` `failed`，原样记一行 `compaction failed (触发: 原因)` 日志，之后压缩成功就作废）；一轮因 `input_too_large` 失败；会话上下文到了窗口的 99%（`contextUsage()` 的 `tokens` 和 `contextWindow`，任一不知道时不判断，比各 harness 自己的压缩阈值都晚，只兜底，不抢 harness 的活）。有任一信号，下一条输入（包括因没回复而发的提醒）不再续用这个会话，而是像冷启动那样新开一个，第一条输入带上同样的构建上下文，日志记 `session full (原因): opened … in place of …`。这条不受冷启动开关影响，也不要求空闲；正在工作时进来的插话照常送进当前一轮。被换掉的会话同样存在 `previous_session_id`。线（4.13）同理：线的会话满了，下一次跟进开新会话，从任务说明开始。
-- 会话损坏或更换 harness 时新建会话，Agent 靠 `MEMORY.md` 和消息记录恢复。会话可丢，Agent 不丢。
+- 会话损坏或更换 harness 时新建会话，Agent 靠 `MEMORY.md` 和消息记录恢复。会话可丢，Agent 不丢。owner 主动换 harness 且原来有会话时，新 harness 的会话等同于替换了旧会话：第一条输入带上和冷启动相同的构建上下文（见下文"第一条输入"），日志记 `harness changed; opened … with a built context`。
+- **换模型后首轮试用。** 同一 harness 内换模型用原会话 ID 加新模型 `resume`，有的多模型、跨厂商 harness（OpenCode、Pi 等）打开时不校验旧记录与新模型是否兼容，等第一轮真正请求新模型时才因旧记录里的模型专属内容（如别家的 thinking 签名）或窗口变小失败。所以换模型后第一个续用旧会话的轮次是试用：正常结束即转正；以 `invalid_request`、`model_refused` 或 `input_too_large` 失败时，这个会话作废，下一条输入（包括提醒）像会话满了那样新开会话、带上构建上下文，旧会话存进 `previous_session_id`，日志记 `session retired (history unfit for the new model: …)`。这一轮的消息照常按失败处理，owner 可以重试。暂停中换的模型在恢复后的第一轮同样试用；重置会话会清掉这些标记。
 - `resume` 恢复不了原会话时（会话不存在，或 harness 拒绝恢复这一个会话，比如 Pi 的记录里有未注册的待执行工具、DSH 的会话存在别的目录）新建会话代替它，下一条输入带上和冷启动相同的构建上下文（`MEMORY.md`、最近消息和动作），而不是每条消息都重试同一次注定失败的恢复。harness 无法确认恢复出来的就是原会话时同样新建会话：OAR 用 `get_status` 读回会话 ID，实测 Claude Code 2.1.132 没有这个控制请求，回 `Unsupported control request subtype: get_status`；读回超时或进程退出同样算无法确认，否则下一条消息只会再等 30 秒、再失败一次。重启不能因此一直失败。只有新会话也打不开时才报 `harness_incompatible`，日志里写明 harness 拒绝的是哪个设置。Grok 每次 `resume` 都拒绝追加的系统提示词，但会沿用会话保存的那份：恢复时不再追加。
 
 **冷启动（借鉴 Raft 的 Constructed Initial Context，默认关闭，实测见 12.1、12.2）。** 会话长时间空闲后，harness 的提示缓存已经过期，下一轮要把整段历史重新写进缓存。会话很大时这一轮最贵。冷启动不再续用这个会话，而是新开一个，第一条输入由 Mingle 组装：
@@ -508,14 +509,14 @@ stateDiagram-v2
 | 暂停 | 中止当前这一轮，并且不再接收、不再发送消息，直到恢复 | Agent 设置 → 运行、`mingle agent pause` | 本次新增 |
 | 恢复 | 重新打开会话，开始接收新消息，补发暂停期间到点的提醒 | 暂停卡片和 Agent 设置 → 运行、`mingle agent resume` | 本次新增 |
 | 删除 | 断开机器人，删除凭据和环境变量，保留文件夹 | Agent 设置 → 文件夹，原地确认、`mingle agent delete` | 已有 |
-| 修改角色、大脑、环境变量 | 下一条消息起生效，不打断正在做的事 | Agent 设置 | 已有 |
+| 修改名字、角色、大脑、思考强度、环境变量 | 下一条消息起生效，不打断正在做的事：空闲时立即重开会话，工作中等当前轮结束再重开；只有停止、暂停、重置会中断当前轮 | Agent 设置 | 已有 |
 | 中途换模型 | 下一条消息起生效，不打断正在做的事；用 `resume` 重开同一个 harness 会话，上下文保留；`default` 回到 harness 默认模型 | Agent 设置 → 大脑、`mingle agent model <agent> <model\|default>` | 新增 |
 | 重置会话 | 中止正在做的事，丢下当前 harness 会话，开一个新会话，Agent 从 `ROLE.md` 和 `MEMORY.md` 重新开始。主目录、消息记录、任务、提醒、连接都保留。用于会话卡住、上下文太乱或一再出错 | Agent 设置 → 运行，原地确认、`mingle agent reset` | 新增（MING-61） |
 | 复制诊断信息 | 一段纯文本：时间、Mingle/Node/系统版本、Agent ID、状态和失败类别、大脑及版本、模型、会话 ID、`MEMORY.md` 大小、用的是这台电脑的登录还是自己的凭据、正在进行的额度等待（到何时、恢复时间）、最后一条触发消息和最后一次回复的时间、各连接的平台和状态、最近 7 天各状态的消息数、未完成任务和提醒数。不含消息内容、联系人名字、凭据和环境变量的值 | `mingle agent diagnostics`，也嵌在"诊断问题"的提示词里 | 新增（MING-61） |
 | 诊断问题 | 一段交给本机 agent（Claude Code、Codex）的提示词，内含上面的诊断信息，让它查日志、对照源码找原因，经 owner 同意后提交 GitHub issue。只诊断和报告，不改代码、设置和数据，不开 PR。见下方"诊断问题" | Agent 设置 → 运行、`mingle agent diagnostics --prompt` | 新增（MING-84） |
 | 查看日志 | `mingle log [--agent <agent>] [--lines 200]`：直接读 `~/.mingle/logs/mingle.log` 的末尾，Mingle 没在运行时也能用；`--agent` 只留提到它的行（按整词匹配 ID、名字、slug 和它的连接 ID；Mingle 没在运行时只按给定的文字匹配）。桌面应用另记的 Mingle 错误输出（Node 的报错和崩溃堆栈，见 9.1）存在时附在后面，不过滤 | `mingle log` | 新增（MING-84） |
 
-**中途换模型**：和控制台"大脑"里的模型选择是同一个接口（`PATCH /v1/admin/agents/:id` 的 `model`，`null` 表示 harness 默认；CLI `mingle agent model <agent> <model|default>`），持久化到 `agents.model`。harness 不能在会话内热切换模型，所以 Mingle 用同一套 `resume` 重开：Agent 空闲时立即重开同一个 harness 会话，新模型在启动选项里，对话不丢；正在工作时（含同时改了多次）本轮不打断、用旧模型做完，结束后只重开一次，下一条消息用最后选定的模型，期间排队的消息和提醒不丢。暂停中只保存设置，恢复时用新模型打开原会话；换 harness 时同样从下一条消息起生效，但旧 harness 的会话不能恢复，按 4.1 开新会话。
+**中途换模型**：和控制台"大脑"里的模型选择是同一个接口（`PATCH /v1/admin/agents/:id` 的 `model`，`null` 表示 harness 默认；CLI `mingle agent model <agent> <model|default>`），持久化到 `agents.model`。harness 不能在会话内热切换模型，所以 Mingle 用同一套 `resume` 重开：Agent 空闲时立即重开同一个 harness 会话，新模型在启动选项里，对话不丢；正在工作时（含同时改了多次）本轮不打断、用旧模型做完，结束后只重开一次，下一条消息用最后选定的模型，期间排队的消息和提醒不丢。暂停中只保存设置，恢复时用新模型打开原会话。换模型后续用旧会话的第一轮是试用，因旧记录不兼容失败时自动换新会话（4.1）。换 harness 时同样从下一条消息起生效，但旧 harness 的会话不能恢复，按 4.1 开新会话，第一条输入带上构建上下文。
 
 **排查顺序（借鉴 Raft 的恢复梯子）**：Agent 不回复时，先看"需要你处理"和状态；能叫停就叫停；仍不行再重置会话（重启 Mingle 通常重开同一会话，恢复不了时按 4.1 换新会话）；还不行就在"诊断问题"复制提示词，交给本机的 agent 查明原因并报告到 GitHub。重置不可撤销（旧会话不会再被恢复），所以在原地确认；Agent 正在工作时说明里多一句"重置会中止这件事"。重置同时作废旧会话的 CLI 授权（它留在后台的工作不能再发消息），旧会话之后再上报的事件一律丢弃，不会改动新会话的工作；已经投递未回复的消息标为"没有回复"，由 owner 在控制台重试或忽略；排队未投递的消息和提醒、系统消息留给新会话，额度等待也保留。暂停中的 Agent 重置只清掉会话 ID，恢复时开新会话。
 

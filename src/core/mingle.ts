@@ -295,6 +295,11 @@ export function cleanAliases(list: readonly string[], own: readonly (string | nu
 const OWN_SIGN_IN = /(API_KEY|AUTH_TOKEN|ACCESS_TOKEN|BASE_URL|CONFIG_DIR|_HOME)$/;
 
 /** The whole local process: store, agent runtimes, live IM connections, reminders. The HTTP API sits on top. */
+type BrainChange = { harness: boolean; model: boolean; hadSession: boolean };
+
+const mergeBrainChange = (a: BrainChange | undefined, b: BrainChange): BrainChange =>
+  a ? { harness: a.harness || b.harness, model: a.model || b.model, hadSession: a.hadSession || b.hadSession } : b;
+
 export class Mingle {
   readonly remotes: Remotes;
   readonly store: Store;
@@ -303,6 +308,8 @@ export class Mingle {
   readonly adminToken = randomBytes(24).toString("base64url");
   private apiUrl = "";
   private readonly runtimes = new Map<string, AgentRuntime>();
+  /** Brain changes made while an agent had no runtime (paused), for its next one. */
+  private readonly brainChanges = new Map<string, BrainChange>();
   private readonly live = new Map<string, ChannelConnection>();
   /** Each bot's place in its connection state machine (`link.ts`). */
   private readonly links = new Map<string, Link>();
@@ -916,10 +923,15 @@ export class Mingle {
       this.rescope(agent.id);
     }
     const runtime = this.runtimes.get(agent.id);
-    // A brain or effort change waits for the running turn to end; the name is in the
-    // appended system prompt too, so it reopens the session as well.
-    if (harnessChanged || modelChanged || effort !== agent.effort) await runtime?.refresh();
-    else if (name && name !== agent.name) await runtime?.restart();
+    if (harnessChanged || modelChanged) {
+      const change = { harness: harnessChanged, model: modelChanged, hadSession: agent.sessionId !== null };
+      if (runtime) runtime.brainChanged(change);
+      else this.brainChanges.set(agent.id, mergeBrainChange(this.brainChanges.get(agent.id), change));
+    }
+    // Brain, effort and name (it is in the appended system prompt) all apply when the session
+    // opens: reopen now if idle, or once the running turn ends, never mid-work (docs/spec.md 4.11).
+    if (harnessChanged || modelChanged || effort !== agent.effort || (name && name !== agent.name))
+      await runtime?.refresh();
     return this.agent(agent.id);
   }
 
@@ -996,8 +1008,9 @@ export class Mingle {
   async setRole(idOrSlug: string, role: string): Promise<void> {
     const agent = this.agent(idOrSlug);
     writeRole(this.homeDir(agent), role);
-    // The role is part of the appended system prompt; reopen so it takes effect.
-    await this.runtimes.get(agent.id)?.restart();
+    // The role is part of the appended system prompt: it applies from the next message, after
+    // the running turn ends rather than cutting it off (docs/spec.md 4.11).
+    await this.runtimes.get(agent.id)?.refresh();
   }
 
   // -------------------------------------------------------------- agent env
@@ -1074,6 +1087,7 @@ export class Mingle {
     const agent = this.agent(idOrSlug);
     // From here on no check may start for this agent, and what runs is let go.
     this.deleting.add(agent.id);
+    this.brainChanges.delete(agent.id);
     this.abortCheck(agent.id);
     try {
       for (const connection of this.store.connections(agent.id)) await this.removeConnection(connection.id);
@@ -1137,6 +1151,8 @@ export class Mingle {
       "give_up",
     );
     this.store.setSessionId(agent.id, null);
+    // A reset asks for a blank conversation: no carried-over context, nothing on trial.
+    this.brainChanges.delete(agent.id);
     if (!this.paused.has(agent.id)) {
       const replacement = this.addRuntime(this.agent(agent.id));
       // The old session may still be closing; the replacement opens only once it is gone.
@@ -1326,6 +1342,10 @@ export class Mingle {
       log: (line) => this.log(line),
     });
     this.runtimes.set(agent.id, runtime);
+    // A brain changed while the agent had no runtime (paused) still applies to its next session.
+    const change = this.brainChanges.get(agent.id);
+    if (change) runtime.brainChanged(change);
+    this.brainChanges.delete(agent.id);
     // A wait already holding its sign-in holds this agent too: persisted at once, so a restart
     // restores it even if the agent that reported it has moved to a scope of its own by then.
     this.saveLimitFor(agent.id);
