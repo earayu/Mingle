@@ -3,6 +3,10 @@
 Each version's section is its release notes, and what the update window shows.
 Releases are cut as described in [docs/releasing.md](docs/releasing.md).
 
+## 0.4.28
+
+- Group settings have moved out of the activity. **Settings → Group chats** now lists every group the agent is in, including quiet ones, each with a one-line summary of how it listens there. Click a group to open its own page, grouped into **Listening** (hear every message, pace, nicknames, live status), **How it talks** (progress messages, consecutive bot turns) and **Threads** (they follow the group). The activity is back to just the conversations, and a gear on each group row takes you straight to that group's settings.
+
 ## 0.4.27
 
 - Owners can now set the consecutive bot turn limit per group in **Agent → Activity** (1–100, default 5). Threads inherit the group's limit while keeping their own counters, a person speaking still resets the count, and the pause notice reflects the configured limit.
