@@ -363,6 +363,8 @@ export interface Conversation {
   listen: boolean | null;
   /** A group that hears everything: the pace the agent set, or the slowing in force (docs/spec.md 4.2). */
   hearing: Hearing | null;
+  /** Available for connected group chats that support live replies. */
+  groupProgress?: boolean;
   latestAt: number;
   /** Older messages not shown; read them with `cursor` as `before`. */
   earlier: number;
@@ -616,6 +618,8 @@ export const api = {
     call<{ listen: boolean }>("PUT", `/v1/admin/agents/${id}/chats/${chatId}/listen`, { listen }),
   resetHearing: (id: string, chatId: string) =>
     call<Hearing>("DELETE", `/v1/admin/agents/${id}/chats/${chatId}/hearing`),
+  setGroupProgress: (id: string, chatId: string, on: boolean) =>
+    call<{ on: boolean }>("PUT", `/v1/admin/agents/${id}/chats/${chatId}/group-progress`, { on }),
   setHearTier: (id: string, chatId: string, tier: HearTier | null) =>
     call<Hearing>("PUT", `/v1/admin/agents/${id}/chats/${chatId}/hearing`, { tier }),
   /** One name at a time, applied on the server to the list as it is now. */

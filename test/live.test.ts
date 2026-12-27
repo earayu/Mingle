@@ -125,6 +125,55 @@ describe("live replies", () => {
     expect(out).toMatchObject({ body: "Saturday is clear.", platformId: live.platformId, state: "sent" });
   });
 
+  it("can use just the final quoted reply in a group and its threads, including retries", async () => {
+    current = await rig(
+      async (t) => {
+        if (!t.input.includes("answer this")) return;
+        for (const id of messageIds(t.input))
+          await runCli(t.options.env as Record<string, string>, ["message", "reply", id], "Done.");
+      },
+      { live: true },
+    );
+    const { agentId, admin, channel, mingle } = current;
+    const { chat } = channel.receive({
+      text: "seed",
+      sender: { id: "b", name: "Report", isBot: true },
+      addressedToBot: false,
+    });
+    const group = await until(() => mingle.store.agentChats(agentId)[0]);
+    const root = `/v1/admin/agents/${agentId}`;
+    const path = `${root}/chats/${group.id}/group-progress`;
+    expect((await admin("GET", `${root}/conversations`)).json).toMatchObject([{ groupProgress: true }]);
+    expect((await admin("PUT", path, { on: "false" })).status).toBe(400);
+    expect((await admin("PUT", path, { on: false })).status).toBe(200);
+    expect(mingle.store.chat(group.id)?.groupProgress).toBe(false);
+    const msg = channel.receive({ text: "answer this" });
+    await until(() => channel.sent.length === 1);
+    expect(channel.sent[0]).toMatchObject({ replyTo: msg.platformId, text: "Done." });
+    expect(channel.reactions).toContain(`${msg.platformId}:done`);
+    const child = channel.receive({
+      text: "answer this",
+      chat: { kind: "thread", platformId: "-100:x", parent: chat },
+    });
+    await until(() => channel.sent.length === 2);
+    expect(channel.sent[1]?.replyTo).toBe(child.platformId);
+    const quiet = channel.receive({ text: "no response" });
+    const id = await until(() => mingle.store.messageByPlatformId(group.id, quiet.platformId)?.id);
+    await until(() => mingle.store.message(id)?.state === "unanswered");
+    expect((await admin("POST", `${root}/messages/retry`, { ids: [id] })).json).toMatchObject({ retried: [id] });
+    await until(() => mingle.store.message(id)?.state === "unanswered");
+    expect(channel.sent).toHaveLength(2);
+    expect(channel.lives).toHaveLength(0);
+    channel.receive({ text: "answer this", chat: { kind: "dm", platformId: "dm" } });
+    await until(() => channel.lives[0]?.final);
+    const dm = mingle.store.agentChats(agentId).find((c) => c.kind === "dm");
+    expect((await admin("PUT", `${root}/chats/${dm?.id}/group-progress`, { on: false })).status).toBe(404);
+    await admin("PUT", path, { on: true });
+    channel.receive({ text: "answer this" });
+    await until(() => channel.lives[1]?.final);
+    expect(channel.lives[1]?.final).toBe("Done.");
+  });
+
   it("closes the live reply with a note when the message goes unanswered", async () => {
     current = await rig(async () => {}, { live: true });
     const { channel } = current;

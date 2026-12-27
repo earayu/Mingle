@@ -152,6 +152,8 @@ export interface Chat {
   hearTier: HearTier | null;
   /** Groups only: other names that count as calling the agent there (docs/spec.md 4.2). */
   aliases: string[];
+  /** Whether the agent may open progress messages here and in this group’s threads. */
+  groupProgress: boolean;
   /** Direct chats only: the other person's ID on the platform, when known. */
   peerId: string | null;
 }
@@ -838,6 +840,10 @@ export class Store {
 
   setChatHearTier(id: string, tier: HearTier | null): void {
     this.db.prepare("UPDATE chats SET hear_tier = ?, updated_at = ? WHERE id = ?").run(tier, this.now(), id);
+  }
+
+  setGroupProgress(id: string, on: boolean): void {
+    this.db.prepare("UPDATE chats SET group_progress = ?, updated_at = ? WHERE id = ?").run(on ? 1 : 0, this.now(), id);
   }
 
   setChatAliases(id: string, aliases: readonly string[]): void {
@@ -2196,6 +2202,7 @@ function toChat(r: Row): Chat {
     listen: Number(r.listen ?? 0) === 1,
     hearPace: hearPace(r),
     hearTier: r.hear_tier === "save" || r.hear_tier === "balanced" || r.hear_tier === "fast" ? r.hear_tier : null,
+    groupProgress: Number(r.group_progress) === 1,
     aliases: aliases(r.aliases),
     peerId: str(r.peer_id),
   };

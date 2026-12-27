@@ -2468,6 +2468,47 @@ function ListenSwitch({ agent, conversation }: { agent: AgentView; conversation:
   );
 }
 
+function GroupProgress({ agentId, chatId, on }: { agentId: string; chatId: string; on: boolean }) {
+  const { t } = useI18n();
+  const [checked, setChecked] = useState(on);
+  const [saving, setSaving] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  useEffect(() => setChecked(on), [on]);
+  return (
+    <div className="mb-1 border-b border-line pb-2.5">
+      <label className="flex min-w-0 cursor-pointer items-start gap-3">
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="text-small font-medium">{t("group.progress")}</span>
+          <span className="text-caption text-ink2">{t("group.progressHint")}</span>
+        </span>
+        <input
+          type="checkbox"
+          className="mt-0.5 size-4 shrink-0 accent-[var(--accent-btn)]"
+          disabled={saving}
+          checked={checked}
+          onChange={async (e) => {
+            const next = e.target.checked;
+            setSaving(true);
+            setFailure(null);
+            try {
+              setChecked((await api.setGroupProgress(agentId, chatId, next)).on);
+            } catch (error) {
+              setFailure(errorText(t, error));
+            } finally {
+              setSaving(false);
+            }
+          }}
+        />
+      </label>
+      {failure ? (
+        <p role="alert" className="text-caption text-red">
+          {failure}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 /**
  * Under "hear every message" (docs/spec.md 4.2): how fast it keeps up with a conversation, the owner's
  * one knob on what that costs, and the names the group calls it by.
@@ -2630,6 +2671,9 @@ function ConversationMessages({
   };
   return (
     <div className={`flex flex-col pr-4 pb-3 ${thread ? "pl-8" : "pl-12"}`}>
+      {conversation.groupProgress !== undefined ? (
+        <GroupProgress agentId={agent.id} chatId={conversation.chat.id} on={conversation.groupProgress} />
+      ) : null}
       {conversation.listen !== null ? <ListenSwitch agent={agent} conversation={conversation} /> : null}
       {earlier > 0 && cursor !== null ? (
         <button

@@ -1077,6 +1077,10 @@ export function createApi(mingle: Mingle): Hono<Env> {
             : null,
         // A group that hears everything: the pace the agent set, or the slowing in force.
         hearing: v.chat.kind === "group" && v.chat.listen ? mingle.hearingView(v.chat) : null,
+        groupProgress:
+          v.chat.kind === "group" && mingle.liveConnection(v.chat.connectionId)?.startLive
+            ? v.chat.groupProgress
+            : undefined,
         latestAt: v.latestAt,
         earlier: v.earlier,
         cursor: v.cursor,
@@ -1228,6 +1232,16 @@ export function createApi(mingle: Mingle): Hono<Env> {
       throw new MingleError("listen_invalid", 'send { "listen": true } or { "listen": false }');
     mingle.setListen(c.req.param("id"), c.req.param("chatId"), listen);
     return c.json({ listen });
+  });
+
+  app.put("/v1/admin/agents/:id/chats/:chatId/group-progress", async (c) => {
+    const agent = mingle.agent(c.req.param("id"));
+    const chatId = c.req.param("chatId");
+    if (store.agentChat(agent.id, chatId)?.kind !== "group") throw notFound("chat", chatId);
+    const on = (await c.req.json<{ on?: unknown } | null>())?.on;
+    if (typeof on !== "boolean") throw new MingleError("group_progress_invalid", "send a boolean as on");
+    store.setGroupProgress(chatId, on);
+    return c.json({ on });
   });
 
   /**
