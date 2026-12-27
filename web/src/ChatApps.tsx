@@ -153,9 +153,59 @@ export function BotPage({
         </Group>
       </section>
       <BotPermissions agent={agent} connection={connection} onChanged={onChanged} />
+      {connection.groupUnanswered !== undefined ? (
+        <GroupUnanswered key={connection.id} id={connection.id} on={connection.groupUnanswered} onChanged={onChanged} />
+      ) : null}
       <BotAccess agent={agent} connection={connection} onChanged={onChanged} />
       <Contacts key={`contacts-${agent.id}`} agent={agent} connection={connection.id} onChanged={onChanged} />
     </>
+  );
+}
+
+function GroupUnanswered({ id, on, onChanged }: { id: string; on: boolean; onChanged: () => void }) {
+  const { t } = useI18n();
+  const [failure, setFailure] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [checked, setChecked] = useState(on);
+  useEffect(() => setChecked(on), [on]);
+  return (
+    <Section title={t("connection.groupReplies")}>
+      <Group>
+        <GroupRow className="flex-wrap">
+          <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span>{t("connection.unanswered")}</span>
+              <span className="text-caption text-ink2">{t("connection.unansweredHint")}</span>
+            </span>
+            <input
+              type="checkbox"
+              className="size-4 shrink-0 accent-[var(--accent-btn)]"
+              disabled={saving}
+              checked={checked}
+              onChange={async (event) => {
+                const next = event.target.checked;
+                setSaving(true);
+                setFailure(null);
+                try {
+                  const result = await api.setGroupUnanswered(id, next);
+                  setChecked(result.on);
+                  onChanged();
+                } catch (error) {
+                  setFailure(errorText(t, error));
+                } finally {
+                  setSaving(false);
+                }
+              }}
+            />
+          </label>
+          {failure ? (
+            <p role="alert" className="w-full text-caption text-red">
+              {failure}
+            </p>
+          ) : null}
+        </GroupRow>
+      </Group>
+    </Section>
   );
 }
 

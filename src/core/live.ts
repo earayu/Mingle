@@ -254,6 +254,7 @@ interface Entry {
   /** Matches activity() calls: the agentId for the main session, or a line-specific key. */
   readonly scope: string;
   readonly chat: ChatRef;
+  readonly dismissUnanswered: boolean;
   readonly platformMessageId: string;
   readonly connection: ChannelConnection;
   readonly lang: Lang;
@@ -287,6 +288,7 @@ export class LiveReplies {
   open(input: {
     messageId: string;
     agentId: string;
+    groupUnanswered?: boolean;
     scope?: string;
     platform: Platform;
     chat: ChatRef;
@@ -299,6 +301,7 @@ export class LiveReplies {
     const lang = langFor(input.platform);
     const entry: Entry = {
       agentId: input.agentId,
+      dismissUnanswered: chat.kind !== "dm" && input.groupUnanswered === false,
       scope: input.scope ?? input.agentId,
       chat,
       platformMessageId: input.platformMessageId,
@@ -406,6 +409,10 @@ export class LiveReplies {
     void Promise.resolve(entry.inFlight)
       .then(() => entry.live)
       .then(async (live) => {
+        if (outcome === "unanswered" && entry.dismissUnanswered && live?.dismiss) {
+          await live.dismiss();
+          return;
+        }
         const result = live ? await live.finish(`*${note}*`).catch(() => undefined) : undefined;
         // No live reply, or it could not be finished (QQ's stream window, a refused frame):
         // a failure still reaches the person, as its own message.

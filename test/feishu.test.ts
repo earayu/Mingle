@@ -954,6 +954,24 @@ describe("feishu reactions and live cards", () => {
     await connection.close();
   });
 
+  it("can withdraw a group card without posting or mentioning the asker", async () => {
+    const lark = fakeLark();
+    const channel = feishuChannel({ api: fakeApi({ activated: () => true }), createChannel: () => lark.channel });
+    const connection = await channel.connect(
+      { appId: "cli_1", appSecret: "s" },
+      { onMessage: () => {}, onState: () => {}, onMembership: () => {} },
+    );
+    expect(connection.capabilities().dismissGroupProgress).toBe(true);
+    const options = { replyTo: "om_1", mention: "ou_asker", initial: "…" };
+    const group = await connection.startLive?.({ platformId: "oc_solo", kind: "group" }, options);
+    await group?.dismiss?.();
+    expect(lark.deleted).toEqual(["om_card"]);
+    expect(lark.sent).toEqual([]);
+    const dm = await connection.startLive?.({ platformId: "oc_dm", kind: "dm" }, options);
+    expect(dm?.dismiss).toBeUndefined();
+    await connection.close();
+  });
+
   const liveCard = async () => {
     const lark = fakeLark();
     const channel = feishuChannel({ api: fakeApi({ activated: () => true }), createChannel: () => lark.channel });

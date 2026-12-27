@@ -79,6 +79,7 @@ export interface Connection {
   /** The one-time code that makes whoever sends it the owner, while the bot has none (docs/spec.md 4.7). */
   claimCode: string | null;
   claimExpiresAt: number | null;
+  groupUnanswered: boolean;
 }
 
 /** One person as one bot sees them: the agent's address book (docs/spec.md 3). */
@@ -621,6 +622,12 @@ export class Store {
     const sets = entries.map(([k]) => `${columns[k]} = ?`).join(", ");
     const params: SQLInputValue[] = [...entries.map(([, v]) => v as SQLInputValue), this.now(), id];
     this.db.prepare(`UPDATE connections SET ${sets}, updated_at = ? WHERE id = ?`).run(...params);
+  }
+
+  setGroupUnanswered(id: string, on: boolean): void {
+    this.db
+      .prepare("UPDATE connections SET group_unanswered = ?, updated_at = ? WHERE id = ?")
+      .run(on ? 1 : 0, this.now(), id);
   }
 
   deleteConnection(id: string): void {
@@ -2137,6 +2144,7 @@ function toConnection(r: Row): Connection {
     secretRef: str(r.secret_ref),
     ownerId: str(r.owner_id),
     claimCode: str(r.claim_code),
+    groupUnanswered: Number(r.group_unanswered) === 1,
     claimExpiresAt: r.claim_expires_at == null ? null : Number(r.claim_expires_at),
   };
 }

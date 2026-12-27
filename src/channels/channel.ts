@@ -39,6 +39,8 @@ export type Trust = "org" | "public" | "owner";
 
 /** What this bot instance can actually do right now, given its granted permissions. */
 export interface Capabilities {
+  /** This bot can dismiss an unanswered group progress message instead of finishing it with a note. */
+  readonly dismissGroupProgress?: true;
   readonly quoteReply: boolean;
   readonly reactions: boolean;
   readonly typingIndicator: boolean;
@@ -356,6 +358,8 @@ export interface LiveOptions {
 }
 
 export interface LiveReply {
+  /** Withdraw only the temporary progress message, after any pending updates. */
+  dismiss?(): Promise<void>;
   /**
    * When the platform stops taking updates to this reply, if it does (WeCom's stream window).
    * Before then Mingle closes it with a note and sends the answer as a message of its own, so

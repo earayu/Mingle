@@ -50,6 +50,7 @@ export class FakeChannel implements Channel {
     final: string | undefined;
   }[] = [];
   /** Off by default so most tests see plain replies; the live-reply tests turn it on. */
+  readonly dismissed: string[] = [];
   liveEnabled = false;
   /** Group members, as listMembers reports them; empty means the app cannot list them. */
   members: { id: string; name: string; isBot: boolean }[] = [];
@@ -104,6 +105,7 @@ export class FakeChannel implements Channel {
     return {
       bot: { id: "bot1", name: "@alex_bot" },
       capabilities: () => ({
+        ...(channel.liveEnabled ? { dismissGroupProgress: true as const } : {}),
         quoteReply: true,
         reactions: true,
         typingIndicator: true,
@@ -170,6 +172,9 @@ export class FakeChannel implements Channel {
               };
               this.lives.push(record);
               return {
+                dismiss: async () => {
+                  channel.dismissed.push(options.replyTo);
+                },
                 update: async (markdown: string) => {
                   record.updates.push(markdown);
                 },
