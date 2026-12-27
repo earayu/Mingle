@@ -107,6 +107,12 @@ const EMPTY_TURN_WAIT_MS = 10 * 60_000;
 export const STALL_MS = 20 * 60_000;
 /** How often a silent turn nobody waits on is checked again. */
 const STALL_RECHECK_MS = 60_000;
+/**
+ * How the first turn on a new model fails when the resumed conversation does not suit it: blocks
+ * only the old model understands (another vendor's thinking signatures), or a smaller window.
+ */
+const TRIAL_FAILURES: ReadonlySet<Failure> = new Set(["invalid_request", "model_refused", "input_too_large"]);
+
 /** After stopping a stuck turn, how long the harness has to end it before its process is replaced. */
 const STALL_GRACE_MS = 30_000;
 
@@ -242,6 +248,23 @@ export class AgentRuntime {
    * a fresh session (docs/spec.md 4.1, earayu/Mingle#222).
    */
   private noRoom: string | undefined;
+  /**
+   * The model changed within the same harness: the next session that opens resumes the old
+   * conversation on the new model, and its first turn is on trial (docs/spec.md 4.11).
+   */
+  private modelSwitched = false;
+  /**
+   * The harness changed and the agent had a conversation: the next session opened is its
+   * replacement, so the first input carries a built context, as when a resume fails.
+   */
+  private harnessSwitched = false;
+  /** The open session resumed the old conversation on a new model and has not finished a turn yet. */
+  private onTrial = false;
+  /**
+   * The resumed conversation failed its first turn on the new model (why): its history does not
+   * suit the new model, so the next input goes to a fresh session with a built context.
+   */
+  private unfit: string | undefined;
   /** The sign-in the open session runs on; events report under it, whatever config changes to. */
   private sessionSignIn: string;
   /** Bumped when a session is replaced or disposed: a retired session's events are dropped. */
@@ -461,6 +484,17 @@ export class AgentRuntime {
   }
 
   /**
+   * The owner gave the agent another brain (docs/spec.md 4.11). Call before `refresh()`: the
+   * marks apply to the next session that opens, never to the one still running a turn.
+   */
+  brainChanged(change: { harness: boolean; model: boolean; hadSession: boolean }): void {
+    if (change.harness) {
+      this.modelSwitched = false;
+      if (change.hadSession) this.harnessSwitched = true;
+    } else if (change.model) this.modelSwitched = true;
+  }
+
+  /**
    * Close the session for good. `final` is the status it leaves behind: offline when Mingle stops
    * or the agent is deleted, paused when the owner pauses it. Nothing the session reports after
    * this point changes the status.
@@ -535,7 +569,7 @@ export class AgentRuntime {
     let full: string | undefined;
     try {
       const cold = this.running ? undefined : this.coldCheck();
-      full = this.running ? undefined : this.fullCheck();
+      full = this.running ? undefined : (this.unfit ?? this.fullCheck());
       if (cold?.rebuild || full) {
         context = this.coldContext(messageIdsInBatch);
         session = await this.reopenFresh(cold?.tokens ?? this.session?.contextTokens?.() ?? null, full);
@@ -547,7 +581,7 @@ export class AgentRuntime {
     } catch (error) {
       this.coldTurn = undefined;
       // The fresh session did not open: the old one, resumed next time, is still full.
-      if (full) this.noRoom ??= full;
+      if (full && full !== this.unfit) this.noRoom ??= full;
       this.lose(batch, error);
       throw error;
     }
@@ -680,6 +714,7 @@ export class AgentRuntime {
    */
   private async reopenFresh(tokens: number | null, full?: string): Promise<HarnessSession> {
     const old = this.session;
+    const label = full !== undefined && full === this.unfit ? "session retired" : "session full";
     // The cold session's events are ignored from here on, as on any replacement.
     this.generation++;
     this.session = undefined;
@@ -690,7 +725,7 @@ export class AgentRuntime {
     const session = await this.opening;
     this.deps.log?.(
       full
-        ? `${this.agentId}: session full (${full}): opened ${session.id} in place of ${old?.id ?? "none"}`
+        ? `${this.agentId}: ${label} (${full}): opened ${session.id} in place of ${old?.id ?? "none"}`
         : `${this.agentId}: cold start: opened ${session.id} in place of ${old?.id ?? "none"} (context ${tokens ?? "?"} tokens)`,
     );
     return session;
@@ -928,6 +963,12 @@ export class AgentRuntime {
             // The context has no room left for any input: the next one gets a fresh session.
             if (failure === "input_too_large")
               this.noRoom ??= `input too large${outcome.reason ? `: ${outcome.reason}` : ""}`;
+            // The first turn on a new model refused the old conversation: never resume it again.
+            if (this.onTrial && TRIAL_FAILURES.has(failure)) {
+              this.onTrial = false;
+              this.unfit = `history unfit for the new model: ${failure}${outcome.reason ? `: ${outcome.reason}` : ""}`;
+              this.deps.log?.(`${this.agentId}: ${this.unfit}; the next input opens a fresh session`);
+            }
             if (failure === "runtime_exited") {
               // The child process is gone: drop the dead handle so the next turn opens a fresh one.
               this.generation++;
@@ -943,7 +984,10 @@ export class AgentRuntime {
             this.setStatus("idle");
           }
           // The sign-in answered: any usage-limit wait on it is over, for every agent sharing it.
-          if (outcome.kind === "completed") this.deps.onTurnCompleted?.(key, this.turnRevision);
+          if (outcome.kind === "completed") {
+            this.onTrial = false;
+            this.deps.onTurnCompleted?.(key, this.turnRevision);
+          }
           this.turnRevision = undefined;
           if (outcome.kind === "completed" && outcome.empty) this.afterEmptyTurn();
           else {
@@ -997,7 +1041,13 @@ export class AgentRuntime {
       await session.dispose();
       throw new Error("agent runtime disposed");
     }
-    if (agent.sessionId && !session.resumed && !fresh) {
+    const harnessSwitched = this.harnessSwitched;
+    this.harnessSwitched = false;
+    if (harnessSwitched && !fresh) {
+      // A new harness cannot resume the old one's conversation: carry it over as a built context.
+      this.replaced = true;
+      this.deps.log?.(`${this.agentId}: harness changed; opened ${session.id} with a built context`);
+    } else if (agent.sessionId && !session.resumed && !fresh) {
       this.replaced = true;
       this.deps.log?.(`${this.agentId}: session ${agent.sessionId} could not be resumed; opened ${session.id}`);
     } else {
@@ -1007,6 +1057,10 @@ export class AgentRuntime {
     if (!session.resumed) this.introduced.clear();
     // A new conversation has room again. A resumed one is still as full as it was.
     if (!session.resumed) this.noRoom = undefined;
+    // A resumed conversation on a new model is on trial until its first turn completes.
+    this.onTrial = this.modelSwitched && session.resumed;
+    this.modelSwitched = false;
+    if (!session.resumed) this.unfit = undefined;
     if (fresh) this.deps.store.replaceSession(this.agentId, session.id);
     else this.deps.store.setSessionId(this.agentId, session.id);
     this.session = session;

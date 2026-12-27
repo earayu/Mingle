@@ -6,6 +6,9 @@ Releases are cut as described in [docs/releasing.md](docs/releasing.md).
 ## Unreleased
 
 - Added `mingle agent model <agent> <model|default>` to switch an agent's model mid-session. The change takes effect from the next message, keeps the same conversation by resuming the harness session, and waits for a running turn to finish instead of interrupting it. (#235, thanks @junmanyu)
+- If the first reply on a newly chosen model fails because the old conversation doesn't suit it (for example another vendor's thinking blocks, or a smaller context window), the agent now starts a fresh conversation on the next message, carrying over its memory and recent chats, instead of failing on every message until the session is reset.
+- After switching an agent to another harness, its first message now carries its memory, recent chats and recent work, so it picks up where it left off.
+- Renaming an agent or replacing its role no longer cuts off a reply in progress: the change applies once the current turn ends.
 
 ## 0.4.28
 
