@@ -636,6 +636,7 @@ try {
         "picked tier not explained",
       );
       assert.ok(dom.includes(zh ? "群里怎么叫它" : "What the group calls it"), "group names missing");
+      assert.ok(dom.includes(zh ? "机器人连续唤醒上限" : "Consecutive bot turns"), "bot turn limit missing");
       assert.ok(dom.includes("Xiangshan Leader"), "a group name is not shown");
       assert.ok(dom.includes(zh ? "在旁听" : "Listening in"), "hearing status missing");
       assert.ok(dom.includes(zh ? "工作中 · 2 件事" : "Working · 2 tasks"), "work under way not counted");

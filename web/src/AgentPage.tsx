@@ -2341,6 +2341,69 @@ function personLabel(t: Translate, m: Activity | undefined): string {
   );
 }
 
+function BotTurnLimit({ agent, chatId, limit }: { agent: AgentView; chatId: string; limit: number }) {
+  const { t } = useI18n();
+  const [saved, setSaved] = useState(limit);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  useEffect(() => setSaved(limit), [limit]);
+
+  return (
+    <form
+      className="mb-1 flex flex-wrap items-center gap-2 border-b border-line py-2"
+      onSubmit={async (event) => {
+        event.preventDefault();
+        if (draft === null || saving) return;
+        setSaving(true);
+        setFailure(null);
+        try {
+          const result = await api.setBotTurnLimit(agent.id, chatId, Number(draft));
+          setSaved(result.limit);
+          setDraft(null);
+        } catch (error) {
+          setFailure(errorText(t, error));
+        } finally {
+          setSaving(false);
+        }
+      }}
+    >
+      <label htmlFor={`bot-turn-limit-${chatId}`} className="flex min-w-0 flex-1 basis-64 items-center gap-3">
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="text-small font-medium">{t("bots.limit")}</span>
+          <span className="text-caption text-ink2">{t("bots.hint", { name: agent.name })}</span>
+        </span>
+        <span className="w-20 shrink-0">
+          <Input
+            id={`bot-turn-limit-${chatId}`}
+            type="number"
+            min={1}
+            max={100}
+            step={1}
+            required
+            disabled={saving}
+            value={draft ?? saved}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              setFailure(null);
+            }}
+          />
+        </span>
+      </label>
+      {draft !== null && Number(draft) !== saved ? (
+        <Button small type="submit" disabled={saving}>
+          {t("agent.save")}
+        </Button>
+      ) : null}
+      {failure ? (
+        <p role="alert" className="w-full text-caption text-red">
+          {failure}
+        </p>
+      ) : null}
+    </form>
+  );
+}
+
 /**
  * Whether the agent hears everything said in this group, or only what is addressed to it
  * (docs/spec.md 4.2). Shown where the chat app sends the bot every message in its groups.
@@ -2631,6 +2694,9 @@ function ConversationMessages({
   return (
     <div className={`flex flex-col pr-4 pb-3 ${thread ? "pl-8" : "pl-12"}`}>
       {conversation.listen !== null ? <ListenSwitch agent={agent} conversation={conversation} /> : null}
+      {conversation.botTurnLimit !== undefined ? (
+        <BotTurnLimit agent={agent} chatId={conversation.chat.id} limit={conversation.botTurnLimit} />
+      ) : null}
       {earlier > 0 && cursor !== null ? (
         <button
           type="button"

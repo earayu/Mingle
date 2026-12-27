@@ -219,6 +219,43 @@ describe("bots in a chat", () => {
     expect(read.stdout).toContain("where on Saturday?");
   });
 
+  it("applies the group limit in each thread, even with background listening off", async () => {
+    const { mingle, channel, agentId, admin } = await setup();
+    const { chat } = channel.receive({ text: "arrived", sender: bob, addressedToBot: false });
+    const group = await until(() => mingle.store.agentChats(agentId)[0]);
+    const path = `/v1/admin/agents/${agentId}/chats/${group.id}`;
+    const conversations = async () => (await admin("GET", `/v1/admin/agents/${agentId}/conversations`)).json;
+    expect(await conversations()).toMatchObject([{ botTurnLimit: 5 }]);
+    await admin("PUT", `${path}/listen`, { listen: false });
+    for (const limit of [null, 0, 101, 1.5, "5", false]) {
+      expect((await admin("PUT", `${path}/bot-turn-limit`, { limit })).status).toBe(400);
+    }
+    const set = (limit: number) => admin("PUT", `${path}/bot-turn-limit`, { limit });
+    expect((await set(100)).status).toBe(200);
+    expect(await conversations()).toMatchObject([{ botTurnLimit: 100, listen: false }]);
+    expect((await set(1)).status).toBe(200);
+    const thread = { kind: "thread", platformId: "-100:1", parent: chat } as const;
+    const ask = (target: typeof chat) => {
+      const message = channel.receive({ text: "question", chat: target, sender: bob, mentioned: true });
+      const stored = mingle.store.chatByPlatformId(group.connectionId, target.platformId);
+      if (!stored) throw new Error("missing chat");
+      return mingle.store.messageByPlatformId(stored.id, message.platformId)?.triggers;
+    };
+    expect(ask(chat)).toBe(true);
+    expect(ask(chat)).toBe(false);
+    expect(ask(thread)).toBe(true);
+    expect(ask(thread)).toBe(false);
+    await until(() => channel.sent.filter((m) => m.text.includes("1 time,")).length === 2);
+    expect(ask({ kind: "group", platformId: "other" })).toBe(true);
+    expect(ask({ kind: "group", platformId: "other" })).toBe(true);
+    expect((await set(2)).status).toBe(200);
+    expect(ask(chat)).toBe(true);
+    expect(ask(chat)).toBe(false);
+    await until(() => channel.sent.some((m) => m.text.includes("2 times,")));
+    expect((await set(5)).status).toBe(200);
+    expect(mingle.store.chat(group.id)?.botTurnLimit).toBe(5);
+  });
+
   it("stops bots waking it after five turns in a row, until a person speaks", async () => {
     const { mingle, channel, agentId, turns } = await setup();
     const ask = (text: string) => channel.receive({ text, sender: bob, mentioned: true });
