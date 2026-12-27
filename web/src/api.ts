@@ -375,6 +375,22 @@ export interface Conversation {
   messages: Activity[];
 }
 
+/** A group the agent is in, with its settings, for the agent's settings (DESIGN.md "群聊"). */
+export interface GroupView {
+  chat: { id: string; kind: "group"; name: string | null };
+  platform: Platform;
+  /** The bot that is in the group. */
+  connection: string;
+  /** Whether it hears everything said there; null where the chat app only sends the bot what @s it. */
+  listen: boolean | null;
+  hearing: Hearing | null;
+  /** How many bot turns in a row it answers before waiting for a person; absent on older hosts. */
+  botTurnLimit?: number;
+  /** Whether it shows temporary progress messages; only where the bot is connected and can. */
+  groupProgress?: boolean;
+  latestAt: number | null;
+}
+
 export interface Harness {
   id: string;
   name: string;
@@ -646,6 +662,7 @@ export const api = {
     call<{ person: string }>("POST", `/v1/admin/agents/${id}/people/link`, { contacts }),
   unlinkContact: (id: string, contact: string) =>
     call<{ ok: true }>("POST", `/v1/admin/agents/${id}/people/unlink`, { contact }),
+  groups: (id: string) => call<GroupView[]>("GET", `/v1/admin/agents/${id}/groups`),
   conversations: (id: string, page?: { chat: string; before: number }) =>
     call<Conversation[]>(
       "GET",

@@ -58,6 +58,10 @@ const LOCALES = {
     handoffSend: "Hand to Alex",
     handoffWaiting: "Waiting for that conversation to run the command",
     handoffCopyFailed: "Could not copy. Select the prompt and copy it yourself.",
+    groupSettings: "Group settings",
+    groupListening: "Listening",
+    groupTier: "Keeping up in a conversation",
+    groupBotTurns: "Consecutive bot turns",
     handoffFeed: "You handed Alex a handoff",
     paused: "Paused",
     pausedCard: "is paused",
@@ -128,6 +132,10 @@ const LOCALES = {
     handoffSend: "交给 Alex",
     handoffWaiting: "等待那段对话运行命令",
     handoffCopyFailed: "没能复制，请选中提示词自己复制。",
+    groupSettings: "群设置",
+    groupListening: "听消息",
+    groupTier: "在聊时回得多快",
+    groupBotTurns: "机器人连续唤醒上限",
     handoffFeed: "你交给 Alex 一份交接",
     paused: "已暂停",
     pausedCard: "已暂停",
@@ -541,6 +549,59 @@ export async function reviewInteractions({
     const backToList = async (labels) => {
       await clickEl(await until("back button", backCenter, labels.settings));
       await until("settings list", chatAppRows);
+    };
+    const groupRowCenter = () => {
+      const row = document.querySelector('button[id^="group-"]');
+      if (!row) return null;
+      row.scrollIntoView({ block: "center" });
+      const r = row.getBoundingClientRect();
+      return r.width && r.height ? { x: r.left + r.width / 2, y: r.top + r.height / 2, id: row.id } : null;
+    };
+    const groupPageShown = (listening, tier) => {
+      const heads = [...document.querySelectorAll("h2")].map((h) => h.textContent.trim());
+      return (heads.includes(listening) && document.body.textContent.includes(tier)) || null;
+    };
+    // Group settings live in the agent's settings (DESIGN.md "群聊"): the activity only links there,
+    // the settings list every group, a row opens the group's own page, and back lands on that row.
+    const groupScenario = async (localeName, labels, width) => {
+      await clickEl(await call(centerOfText, "header", '[role="radio"]', labels.activity));
+      assert(
+        await call(
+          (tier, turns) => !document.body.textContent.includes(tier) && !document.body.textContent.includes(turns),
+          labels.groupTier,
+          labels.groupBotTurns,
+        ),
+        "the activity still shows group settings",
+      );
+      const link = await until(
+        "group settings link",
+        (wanted) => {
+          const el = document.querySelector(`main button[title="${wanted}"], button[title="${wanted}"]`);
+          if (!el) return null;
+          el.scrollIntoView({ block: "nearest" });
+          const r = el.getBoundingClientRect();
+          return r.width && r.height ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
+        },
+        labels.groupSettings,
+      );
+      await clickEl(link);
+      await until("group page from the activity", groupPageShown, labels.groupListening, labels.groupTier);
+      assert(
+        await call((wanted) => document.body.textContent.includes(wanted), labels.groupBotTurns),
+        "bot turn limit missing from the group page",
+      );
+      assert(await call(pageFits), "group page overflows horizontally");
+      await shot(`${localeName}-${width}-group-page`);
+      await clickEl(await until("back button", backCenter, labels.settings));
+      const row = await until("group rows", groupRowCenter);
+      await shot(`${localeName}-${width}-settings-groups`);
+      await clickEl(row);
+      await until("group page from its row", groupPageShown, labels.groupListening, labels.groupTier);
+      await clickEl(await until("back button", backCenter, labels.settings));
+      const focused = await until("group row focused", () =>
+        document.activeElement?.id?.startsWith("group-") ? document.activeElement.id : null,
+      );
+      assert(focused === row.id, `back landed on ${focused}, opened ${row.id}`);
     };
 
     // Fixture state for the install mock, kept in sessionStorage so reloads keep it.
@@ -973,6 +1034,8 @@ export async function reviewInteractions({
           }
           await backToList(labels);
         }
+
+        await groupScenario(localeName, labels, width);
 
         assert(
           await call(() => !document.querySelector('header button[aria-haspopup="menu"]')),
