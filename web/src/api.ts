@@ -361,6 +361,9 @@ export interface Conversation {
   platform: Platform;
   /** A group: whether it hears everything said there. Null where that cannot be set (docs/spec.md 4.2). */
   listen: boolean | null;
+  /** Only on groups, absent on older hosts. */
+  botTurnLimit?: number;
+
   /** A group that hears everything: the pace the agent set, or the slowing in force (docs/spec.md 4.2). */
   hearing: Hearing | null;
   latestAt: number;
@@ -612,6 +615,8 @@ export const api = {
       `/v1/admin/agents/${id}/${kind === "contact" ? "contacts" : "chats"}/${targetId}/access`,
       { access },
     ),
+  setBotTurnLimit: (id: string, chatId: string, limit: number) =>
+    call<{ limit: number }>("PUT", `/v1/admin/agents/${id}/chats/${chatId}/bot-turn-limit`, { limit }),
   setListen: (id: string, chatId: string, listen: boolean) =>
     call<{ listen: boolean }>("PUT", `/v1/admin/agents/${id}/chats/${chatId}/listen`, { listen }),
   resetHearing: (id: string, chatId: string) =>

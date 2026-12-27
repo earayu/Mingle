@@ -146,6 +146,8 @@ export interface Chat {
   access: Access;
   /** Groups only: the owner set it to hear every message, not only those addressed to the agent (docs/spec.md 4.2). */
   listen: boolean;
+  /** Maximum consecutive bot turns in this group and each of its threads. */
+  botTurnLimit: number;
   /** Groups only: how often what it hears reaches the agent, as the agent set it (docs/spec.md 4.2). */
   hearPace: HearPace;
   /** Groups only: how fast it keeps up with a conversation there, as the owner chose; null follows the group's size. */
@@ -834,6 +836,10 @@ export class Store {
 
   setChatListen(id: string, listen: boolean): void {
     this.db.prepare("UPDATE chats SET listen = ?, updated_at = ? WHERE id = ?").run(listen ? 1 : 0, this.now(), id);
+  }
+
+  setBotTurnLimit(id: string, limit: number): void {
+    this.db.prepare("UPDATE chats SET bot_turn_limit = ?, updated_at = ? WHERE id = ?").run(limit, this.now(), id);
   }
 
   setChatHearTier(id: string, tier: HearTier | null): void {
@@ -2194,6 +2200,7 @@ function toChat(r: Row): Chat {
     parentId: str(r.parent_id),
     access: access(r.access),
     listen: Number(r.listen ?? 0) === 1,
+    botTurnLimit: Number(r.bot_turn_limit),
     hearPace: hearPace(r),
     hearTier: r.hear_tier === "save" || r.hear_tier === "balanced" || r.hear_tier === "fast" ? r.hear_tier : null,
     aliases: aliases(r.aliases),

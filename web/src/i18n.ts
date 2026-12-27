@@ -641,6 +641,9 @@ const en = {
   "access.rule.owner": "Only its owner can talk to {name} here. There is nothing to set.",
   "access.askAll": "Ask me about new people too",
   "access.askAllHint": "Applies to every organization chat app {name} is on.",
+  "bots.limit": "Consecutive bot turns",
+  "bots.hint":
+    "After this many bot mentions, {name} waits for a person to speak. Applies to this group and each thread. Default 5, range 1–100.",
   "listen.title": "Hear every message here",
   "listen.on":
     "{name} sees what is said here and speaks up when it has something to add. Uses more of the harness's usage.",
@@ -1556,6 +1559,8 @@ const zh: Record<MessageKey, string> = {
   "access.rule.owner": "这里只有它的 owner 能和 {name} 说话，不需要设置。",
   "access.askAll": "新的人也先问我",
   "access.askAllHint": "对 {name} 接入的所有组织内聊天软件生效。",
+  "bots.limit": "机器人连续唤醒上限",
+  "bots.hint": "达到上限后，{name}会等群里有人发言再响应机器人。群和各话题分别计数，默认 5 次，可设 1–100 次。",
   "listen.title": "听群里所有的话",
   "listen.on": "{name} 能看到群里的每条消息，有值得说的才开口。会多用一些额度。",
   "listen.off": "只有 @ {name} 或回复它时，它才回应。",

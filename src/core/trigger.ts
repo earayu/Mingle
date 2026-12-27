@@ -7,10 +7,10 @@
  *   only by @-mentioning it in the text of a group message. Replies between bots happen by
  *   themselves; writing someone's name is a deliberate handoff.
  * - The brake: in each chat, count the turns bots started since a person last spoke there. After
- *   `MAX_BOT_HOPS` of them, bots stop waking the agent in that chat until a person speaks again.
+ *   the group limit, bots stop waking the agent in that chat until a person speaks again.
  */
 
-/** Turns in a row that bots may start in one chat before Mingle stops the exchange. */
+/** Default turns in a row that bots may start in one chat before Mingle stops the exchange. */
 export const MAX_BOT_HOPS = 5;
 
 export interface TriggerInput {
@@ -23,6 +23,8 @@ export interface TriggerInput {
   readonly addressed: boolean;
   /** Turns bots started in this chat since a person last spoke there. */
   readonly hops: number;
+  /** Threads inherit their group's limit but count independently. */
+  readonly botTurnLimit?: number;
 }
 
 /**
@@ -36,7 +38,7 @@ export function trigger(input: TriggerInput): Trigger {
   if (!input.bot) return input.dm || input.addressed ? "wake" : "background";
   // A direct message is never a handoff between bots, whatever the platform can report about mentions.
   if (input.dm || !input.mentioned) return "background";
-  return input.hops >= MAX_BOT_HOPS ? "brake" : "wake";
+  return input.hops >= (input.botTurnLimit ?? MAX_BOT_HOPS) ? "brake" : "wake";
 }
 
 /**
@@ -58,10 +60,10 @@ export class BotHops {
   /** A bot started a turn. */
   woke(chatId: string): void {
     const entry = this.chats.get(chatId) ?? { hops: 0, told: false };
-    this.chats.set(chatId, { ...entry, hops: entry.hops + 1 });
+    this.chats.set(chatId, { hops: entry.hops + 1, told: false });
   }
 
-  /** The brake held. True the first time since a person last spoke: say so once, not on every bot message. */
+  /** The brake held. Tell the chat once per pause. Raising the limit can let a bot start another turn. */
   braked(chatId: string): boolean {
     const entry = this.chats.get(chatId) ?? { hops: MAX_BOT_HOPS, told: false };
     this.chats.set(chatId, { ...entry, told: true });

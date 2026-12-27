@@ -92,7 +92,7 @@ const TEXT = {
       `${name} was added to the group "${group}", where ${who} mentioned it: "${preview}"\nOpen Mingle on your computer to allow or decline the group under Needs you.`,
     claimed: (name: string) => `Done: you're ${name}'s owner now. Message me here, or add me to a group and @ me.`,
     botBrake: (bot: string, n: number) =>
-      `${bot} and I have gone back and forth ${n} times, so I'm stopping here. @ me if you want me to go on.`,
+      `${bot} and I have gone back and forth ${n} ${n === 1 ? "time" : "times"}, so I'm stopping here. @ me if you want me to go on.`,
     failed: "Something went wrong. Send it again in a moment.",
     nothingToStop: "Nothing to stop.",
     failures: {
@@ -178,10 +178,10 @@ export function pausedNote(platform: Platform, name: string): string {
  * What Mingle says, once, when bots have had their turns in a chat (docs/spec.md 4.2). Names the
  * other bot in plain text, never as a mention, so it does not wake it.
  */
-export function botBrakeNote(platform: Platform, bot: string): string {
+export function botBrakeNote(platform: Platform, bot: string, limit = MAX_BOT_HOPS): string {
   const name = bot.replace(/^@+/, "").trim();
   const t = TEXT[langFor(platform)];
-  return t.botBrake(name || (langFor(platform) === "zh" ? "另一个机器人" : "Another bot"), MAX_BOT_HOPS);
+  return t.botBrake(name || (langFor(platform) === "zh" ? "另一个机器人" : "Another bot"), limit);
 }
 
 /** What to tell the person when the agent could not answer: what happened, and what helps. */

@@ -1069,6 +1069,7 @@ export function createApi(mingle: Mingle): Hono<Env> {
         chat: { id: v.chat.id, kind: v.chat.kind, name: v.chat.name },
         parent: v.parent ? { id: v.parent.id, kind: v.parent.kind, name: v.parent.name } : null,
         platform: v.platform,
+        botTurnLimit: v.chat.kind === "group" ? v.chat.botTurnLimit : undefined,
         // A group: whether it hears everything (docs/spec.md 4.2). Null where that cannot be set:
         // not a group, or a chat app that only sends the bot what @s it.
         listen:
@@ -1216,6 +1217,17 @@ export function createApi(mingle: Mingle): Hono<Env> {
   app.post("/v1/admin/agents/:id/chats/:chatId/access", async (c) => {
     const settled = mingle.setAccess(c.req.param("id"), { chat: c.req.param("chatId") }, await accessBody(c));
     return c.json({ settled });
+  });
+
+  app.put("/v1/admin/agents/:id/chats/:chatId/bot-turn-limit", async (c) => {
+    const agent = mingle.agent(c.req.param("id"));
+    const chatId = c.req.param("chatId");
+    if (store.agentChat(agent.id, chatId)?.kind !== "group") throw notFound("chat", chatId);
+    const limit = (await c.req.json<{ limit?: unknown } | null>())?.limit;
+    if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 100)
+      throw new MingleError("bot_turn_limit_invalid", "send an integer from 1 to 100 as limit");
+    store.setBotTurnLimit(chatId, limit);
+    return c.json({ limit });
   });
 
   /**

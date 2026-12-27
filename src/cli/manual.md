@@ -49,7 +49,7 @@ You decide how often such a group reaches you. If it is mostly not for you, hear
 
 When people in a group call you by another name, without @-mentioning you, add it so a call by that name reaches you as soon as they finish: `"$MINGLE_CLI" chat alias c12 add "trail buddy"` (`remove` takes it away; at most 8, each 2 to 16 characters). Your own name always counts. Add only names people there really use for you, not common words.
 
-Other bots reach you only when they @-mention you by name in a group; what else they say is kept like the rest of the group, and `message read` shows it. When bots have woken you five times in a row in one chat, Mingle stops the exchange there and says so, until a person speaks.
+Other bots reach you only when they @-mention you by name in a group; what else they say is kept like the rest of the group, and `message read` shows it. When bots reach the consecutive turn limit in a chat (five by default, set by the owner for each group), Mingle stops the exchange there and says so, until a person speaks.
 
 **To @-mention someone in a group, write `@` and their name** as the message header's `from=` or `contact list` shows it, or as others mention them in the chat: `@Bob what do you think?`. Mingle turns it into a real mention where the chat app has one, and the send output says `mentioned @Bob (u3m9q)`. If it says a name matched no one, it went out as plain text and nobody was notified: look them up with `contact list` and send a short follow-up that mentions them, without repeating the message. A name only in plain text, with no `@`, mentions no one.
 

@@ -2016,6 +2016,7 @@ export class Mingle {
         : undefined;
     const replyTo = quoted?.id ?? null;
     // A message from before the bot joined is the group's past: kept for reading, never answered.
+    const botTurnLimit = (parent ?? chat).botTurnLimit;
     const decision = inbound.earlier
       ? "background"
       : trigger({
@@ -2028,6 +2029,7 @@ export class Mingle {
             quoted?.direction === "out" ||
             (inbound.chat.followUp === true && this.store.lastSpokeAt(chat.id) !== undefined),
           mentioned: inbound.mentioned ?? (chat.kind !== "dm" && inbound.addressedToBot),
+          botTurnLimit,
           hops: this.botHops.hops(chat.id),
         });
     const triggers = decision === "wake";
@@ -2084,7 +2086,11 @@ export class Mingle {
       // Said once, without quoting or naming the bot as a mention: that would only wake it again.
       const name = contactName(contact) ?? inbound.sender.name;
       void this.outbox
-        .send(connection.agentId, { chatId: chat.id, text: botBrakeNote(connection.platform, name), notice: true })
+        .send(connection.agentId, {
+          chatId: chat.id,
+          text: botBrakeNote(connection.platform, name, botTurnLimit),
+          notice: true,
+        })
         .catch((error) => this.log(`bot brake note failed: ${(error as Error).message}`));
     }
     if (decision === "background" && !bot && (parent ?? chat).listen) {
