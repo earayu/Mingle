@@ -3,6 +3,11 @@
 Each version's section is its release notes, and what the update window shows.
 Releases are cut as described in [docs/releasing.md](docs/releasing.md).
 
+## 0.4.27
+
+- Owners can now set the consecutive bot turn limit per group in **Agent → Activity** (1–100, default 5). Threads inherit the group's limit while keeping their own counters, a person speaking still resets the count, and the pause notice reflects the configured limit.
+- Owners can now turn off **Show progress messages** per group in **Agent → Activity** (on by default). When off, Mingle skips temporary progress messages in that group and its threads and sends only the final quoted reply, while keeping reactions, error notices and direct messages unchanged.
+
 ## 0.4.26
 
 - In Feishu groups, an agent's reply is no longer preceded by "recalled a message". Mingle used to delete its progress card once the answer went out, and Feishu showed that to everyone as a recall. Now, in a group with no other bot, the progress card turns into the answer. Where another bot is in the group, there is no progress card: the "OnIt" reaction shows the agent at work, and the answer arrives as one message that bots can read too.
