@@ -893,6 +893,8 @@ export class Mingle {
   /**
    * Rename the agent or give it another brain. A new harness cannot resume the old one's
    * session, so it starts fresh (MEMORY.md carries what matters); a new model keeps it.
+   * A brain change applies from the next message: idle, it reopens at once; busy, it waits
+   * for the running turn to end instead of interrupting it (docs/spec.md 4.11).
    */
   async updateAgent(idOrSlug: string, patch: Partial<Pick<Agent, "name" | "harness" | "model" | "effort">>) {
     const agent = this.agent(idOrSlug);
@@ -914,9 +916,10 @@ export class Mingle {
       this.rescope(agent.id);
     }
     const runtime = this.runtimes.get(agent.id);
-    // A change of effort alone can wait until the work in progress finishes.
-    if (harnessChanged || modelChanged || (name && name !== agent.name)) await runtime?.restart();
-    else if (effort !== agent.effort) await runtime?.refresh();
+    // A brain or effort change waits for the running turn to end; the name is in the
+    // appended system prompt too, so it reopens the session as well.
+    if (harnessChanged || modelChanged || effort !== agent.effort) await runtime?.refresh();
+    else if (name && name !== agent.name) await runtime?.restart();
     return this.agent(agent.id);
   }
 

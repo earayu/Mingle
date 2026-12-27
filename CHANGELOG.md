@@ -3,6 +3,10 @@
 Each version's section is its release notes, and what the update window shows.
 Releases are cut as described in [docs/releasing.md](docs/releasing.md).
 
+## Unreleased
+
+- Added `mingle agent model <agent> <model|default>` to switch an agent's model mid-session. The change takes effect from the next message, keeps the same conversation by resuming the harness session, and waits for a running turn to finish instead of interrupting it. (#235, thanks @junmanyu)
+
 ## 0.4.28
 
 - Group settings have moved out of the activity. **Settings → Group chats** now lists every group the agent is in, including quiet ones, each with a one-line summary of how it listens there. Click a group to open its own page, grouped into **Listening** (hear every message, pace, nicknames, live status), **How it talks** (progress messages, consecutive bot turns) and **Threads** (they follow the group). The activity is back to just the conversations, and a gear on each group row takes you straight to that group's settings.
