@@ -5,7 +5,32 @@ Releases are cut as described in [docs/releasing.md](docs/releasing.md).
 
 ## Unreleased
 
-- Added `mingle agent model <agent> <model|default>` to switch an agent's model mid-session. The change takes effect from the next message, keeps the same conversation by resuming the harness session, and waits for a running turn to finish instead of interrupting it.
+- Added `mingle agent model <agent> <model|default>` to switch an agent's model mid-session. The change takes effect from the next message, keeps the same conversation by resuming the harness session, and waits for a running turn to finish instead of interrupting it. (#235, thanks @junmanyu)
+
+## 0.4.28
+
+- Group settings have moved out of the activity. **Settings → Group chats** now lists every group the agent is in, including quiet ones, each with a one-line summary of how it listens there. Click a group to open its own page, grouped into **Listening** (hear every message, pace, nicknames, live status), **How it talks** (progress messages, consecutive bot turns) and **Threads** (they follow the group). The activity is back to just the conversations, and a gear on each group row takes you straight to that group's settings.
+
+## 0.4.27
+
+- Owners can now set the consecutive bot turn limit per group in **Agent → Activity** (1–100, default 5). Threads inherit the group's limit while keeping their own counters, a person speaking still resets the count, and the pause notice reflects the configured limit.
+- Owners can now turn off **Show progress messages** per group in **Agent → Activity** (on by default). When off, Mingle skips temporary progress messages in that group and its threads and sends only the final quoted reply, while keeping reactions, error notices and direct messages unchanged.
+
+## 0.4.26
+
+- In Feishu groups, an agent's reply is no longer preceded by "recalled a message". Mingle used to delete its progress card once the answer went out, and Feishu showed that to everyone as a recall. Now, in a group with no other bot, the progress card turns into the answer. Where another bot is in the group, there is no progress card: the "OnIt" reaction shows the agent at work, and the answer arrives as one message that bots can read too.
+
+## 0.4.25
+
+- Each agent can now choose its reasoning effort, both when creating it and in **Settings → Brain**. The menu only offers the levels the selected model supports, and leaving it unset keeps the harness's own setting. Changing only the effort lets a reply in progress finish first; switching the model or harness clears the old choice. The `mingle agent create` CLI accepts `--effort` too.
+
+## 0.4.24
+
+- When an agent's main conversation is idle but background tasks are still running or queued, the console sidebar, page header, desktop menu and `mingle` CLI now show the working indicator with the running and queued count, instead of a misleading "Idle". Paused, offline and unreachable agents no longer show stale counts.
+
+## 0.4.23
+
+- Fixed CodeBuddy agents failing to run shell commands: any command with arguments (for example `ls -la`) used to fail with `spawn ... ENOENT`. Mingle now runs CodeBuddy's terminal commands through the shell, as it already does for Devin.
 
 ## 0.4.22
 

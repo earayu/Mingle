@@ -896,12 +896,16 @@ export class Mingle {
    * A brain change applies from the next message: idle, it reopens at once; busy, it waits
    * for the running turn to end instead of interrupting it (docs/spec.md 4.11).
    */
-  async updateAgent(idOrSlug: string, patch: { name?: string; harness?: string; model?: string | null }) {
+  async updateAgent(idOrSlug: string, patch: Partial<Pick<Agent, "name" | "harness" | "model" | "effort">>) {
     const agent = this.agent(idOrSlug);
     const name = patch.name?.trim();
     if (patch.name !== undefined && !name) throw new MingleError("name_required", "give the agent a name");
     const harnessChanged = patch.harness !== undefined && patch.harness !== agent.harness;
+    const modelChanged = patch.model !== undefined && (patch.model || null) !== agent.model;
+    const effort =
+      patch.effort !== undefined ? patch.effort || null : harnessChanged || modelChanged ? null : agent.effort;
     this.store.updateAgent(agent.id, {
+      effort,
       ...(name ? { name } : {}),
       ...(patch.harness !== undefined ? { harness: patch.harness } : {}),
       ...(patch.model !== undefined ? { model: patch.model || null } : {}),
@@ -911,10 +915,10 @@ export class Mingle {
       // A different brain can be a different account: its quota scope changes with it.
       this.rescope(agent.id);
     }
-    const brainChanged = harnessChanged || (patch.model !== undefined && (patch.model || null) !== agent.model);
     const runtime = this.runtimes.get(agent.id);
-    // The name is in the appended system prompt too, so either change reopens the session.
-    if (brainChanged) await runtime?.refresh();
+    // A brain or effort change waits for the running turn to end; the name is in the
+    // appended system prompt too, so it reopens the session as well.
+    if (harnessChanged || modelChanged || effort !== agent.effort) await runtime?.refresh();
     else if (name && name !== agent.name) await runtime?.restart();
     return this.agent(agent.id);
   }
@@ -954,14 +958,26 @@ export class Mingle {
     if (file && AVATAR_FILE.test(file)) rmSync(join(this.options.paths.avatars, file), { force: true });
   }
 
-  createAgent(input: { name: string; role: string; harness: string; model?: string | null }): Agent {
+  createAgent(input: {
+    name: string;
+    role: string;
+    harness: string;
+    model?: string | null;
+    effort?: string | null;
+  }): Agent {
     const name = input.name.trim();
     if (!name) throw new MingleError("name_required", "give the agent a name");
     const base = slugify(name);
     let slug = base;
     for (let i = 2; this.store.agent(slug) || existsSync(join(this.options.paths.agents, slug)); i++)
       slug = `${base}-${i}`;
-    const agent = this.store.createAgent({ name, slug, harness: input.harness, model: input.model ?? null });
+    const agent = this.store.createAgent({
+      name,
+      slug,
+      harness: input.harness,
+      model: input.model ?? null,
+      effort: input.effort ?? null,
+    });
     createHome(this.homeDir(agent), name, input.role);
     this.addRuntime(agent).start();
     const local = this.ensureLocalChat(agent.id);
@@ -2003,6 +2019,7 @@ export class Mingle {
         : undefined;
     const replyTo = quoted?.id ?? null;
     // A message from before the bot joined is the group's past: kept for reading, never answered.
+    const botTurnLimit = (parent ?? chat).botTurnLimit;
     const decision = inbound.earlier
       ? "background"
       : trigger({
@@ -2015,6 +2032,7 @@ export class Mingle {
             quoted?.direction === "out" ||
             (inbound.chat.followUp === true && this.store.lastSpokeAt(chat.id) !== undefined),
           mentioned: inbound.mentioned ?? (chat.kind !== "dm" && inbound.addressedToBot),
+          botTurnLimit,
           hops: this.botHops.hops(chat.id),
         });
     const triggers = decision === "wake";
@@ -2071,7 +2089,11 @@ export class Mingle {
       // Said once, without quoting or naming the bot as a mention: that would only wake it again.
       const name = contactName(contact) ?? inbound.sender.name;
       void this.outbox
-        .send(connection.agentId, { chatId: chat.id, text: botBrakeNote(connection.platform, name), notice: true })
+        .send(connection.agentId, {
+          chatId: chat.id,
+          text: botBrakeNote(connection.platform, name, botTurnLimit),
+          notice: true,
+        })
         .catch((error) => this.log(`bot brake note failed: ${(error as Error).message}`));
     }
     if (decision === "background" && !bot && (parent ?? chat).listen) {
@@ -2145,6 +2167,7 @@ export class Mingle {
           scope: lineScope(line.id),
           platform: connection.platform,
           chat: inbound.chat,
+          groupProgress: place.groupProgress,
           platformMessageId: inbound.platformId,
           senderId,
           connection: live,
@@ -2161,6 +2184,7 @@ export class Mingle {
         agentId: connection.agentId,
         platform: connection.platform,
         chat: inbound.chat,
+        groupProgress: place.groupProgress,
         platformMessageId: inbound.platformId,
         senderId,
         connection: live,
@@ -2770,6 +2794,7 @@ export class Mingle {
       agentId,
       platform: connection.platform,
       chat: { platformId: chat.platformId, kind: chat.kind, ...(chat.name ? { name: chat.name } : {}) },
+      groupProgress: (chat.parentId ? this.store.chat(chat.parentId) : chat)?.groupProgress ?? true,
       platformMessageId: message.platformId,
       senderId: bot ? "" : (message.senderId ?? ""),
       connection: live,

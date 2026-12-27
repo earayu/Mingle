@@ -30,6 +30,7 @@ export interface Agent {
   avatar: string | null;
   harness: string;
   model: string | null;
+  effort: string | null;
   sessionId: string | null;
   status: AgentStatus;
   statusDetail: string | null;
@@ -145,12 +146,16 @@ export interface Chat {
   access: Access;
   /** Groups only: the owner set it to hear every message, not only those addressed to the agent (docs/spec.md 4.2). */
   listen: boolean;
+  /** Maximum consecutive bot turns in this group and each of its threads. */
+  botTurnLimit: number;
   /** Groups only: how often what it hears reaches the agent, as the agent set it (docs/spec.md 4.2). */
   hearPace: HearPace;
   /** Groups only: how fast it keeps up with a conversation there, as the owner chose; null follows the group's size. */
   hearTier: HearTier | null;
   /** Groups only: other names that count as calling the agent there (docs/spec.md 4.2). */
   aliases: string[];
+  /** Whether the agent may open progress messages here and in this group’s threads. */
+  groupProgress: boolean;
   /** Direct chats only: the other person's ID on the platform, when known. */
   peerId: string | null;
 }
@@ -336,14 +341,20 @@ export class Store {
 
   // ------------------------------------------------------------------ agents
 
-  createAgent(input: { name: string; slug: string; harness: string; model?: string | null }): Agent {
+  createAgent(input: {
+    name: string;
+    slug: string;
+    harness: string;
+    model?: string | null;
+    effort?: string | null;
+  }): Agent {
     const id = this.mint("agents", "a", 6);
     const t = this.now();
     this.db
       .prepare(
-        "INSERT INTO agents (id, slug, name, harness, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO agents (id, slug, name, harness, model, effort, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
       )
-      .run(id, input.slug, input.name, input.harness, input.model ?? null, t, t);
+      .run(id, input.slug, input.name, input.harness, input.model ?? null, input.effort ?? null, t, t);
     return this.agent(id) as Agent;
   }
 
@@ -414,11 +425,11 @@ export class Store {
     );
   }
 
-  updateAgent(id: string, patch: { name?: string; harness?: string; model?: string | null }): void {
+  updateAgent(id: string, patch: Partial<Pick<Agent, "name" | "harness" | "model" | "effort">>): void {
     const sets: string[] = [];
     const values: (string | null)[] = [];
     for (const [column, value] of Object.entries(patch)) {
-      if (value === undefined || !["name", "harness", "model"].includes(column)) continue;
+      if (value === undefined || !["name", "harness", "model", "effort"].includes(column)) continue;
       sets.push(`${column} = ?`);
       values.push(value);
     }
@@ -829,8 +840,16 @@ export class Store {
     this.db.prepare("UPDATE chats SET listen = ?, updated_at = ? WHERE id = ?").run(listen ? 1 : 0, this.now(), id);
   }
 
+  setBotTurnLimit(id: string, limit: number): void {
+    this.db.prepare("UPDATE chats SET bot_turn_limit = ?, updated_at = ? WHERE id = ?").run(limit, this.now(), id);
+  }
+
   setChatHearTier(id: string, tier: HearTier | null): void {
     this.db.prepare("UPDATE chats SET hear_tier = ?, updated_at = ? WHERE id = ?").run(tier, this.now(), id);
+  }
+
+  setGroupProgress(id: string, on: boolean): void {
+    this.db.prepare("UPDATE chats SET group_progress = ?, updated_at = ? WHERE id = ?").run(on ? 1 : 0, this.now(), id);
   }
 
   setChatAliases(id: string, aliases: readonly string[]): void {
@@ -2093,6 +2112,7 @@ function toAgent(r: Row): Agent {
     avatar: str(r.avatar),
     harness: String(r.harness),
     model: str(r.model),
+    effort: str(r.effort),
     sessionId: str(r.session_id),
     status: String(r.status) as AgentStatus,
     statusDetail: str(r.status_detail),
@@ -2186,8 +2206,10 @@ function toChat(r: Row): Chat {
     parentId: str(r.parent_id),
     access: access(r.access),
     listen: Number(r.listen ?? 0) === 1,
+    botTurnLimit: Number(r.bot_turn_limit),
     hearPace: hearPace(r),
     hearTier: r.hear_tier === "save" || r.hear_tier === "balanced" || r.hear_tier === "fast" ? r.hear_tier : null,
+    groupProgress: Number(r.group_progress) === 1,
     aliases: aliases(r.aliases),
     peerId: str(r.peer_id),
   };

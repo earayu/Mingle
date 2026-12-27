@@ -873,6 +873,7 @@ export function createApi(mingle: Mingle): Hono<Env> {
           slug: agent.slug,
           name: agent.name,
           status: agent.status,
+          doing: mingle.lines.busy(agent.id),
           task: store.tasks(agent.id, false).find((t) => t.status === "in_progress")?.title ?? null,
           // `retrying`: offline but Mingle tries again by itself, so it is "down", not something to fix.
           connections: connections.map((n) => ({
@@ -1068,6 +1069,7 @@ export function createApi(mingle: Mingle): Hono<Env> {
         chat: { id: v.chat.id, kind: v.chat.kind, name: v.chat.name },
         parent: v.parent ? { id: v.parent.id, kind: v.parent.kind, name: v.parent.name } : null,
         platform: v.platform,
+        botTurnLimit: v.chat.kind === "group" ? v.chat.botTurnLimit : undefined,
         // A group: whether it hears everything (docs/spec.md 4.2). Null where that cannot be set:
         // not a group, or a chat app that only sends the bot what @s it.
         listen:
@@ -1076,11 +1078,44 @@ export function createApi(mingle: Mingle): Hono<Env> {
             : null,
         // A group that hears everything: the pace the agent set, or the slowing in force.
         hearing: v.chat.kind === "group" && v.chat.listen ? mingle.hearingView(v.chat) : null,
+        groupProgress:
+          v.chat.kind === "group" && mingle.liveConnection(v.chat.connectionId)?.startLive
+            ? v.chat.groupProgress
+            : undefined,
         latestAt: v.latestAt,
         earlier: v.earlier,
         cursor: v.cursor,
         messages: v.messages.map((m) => view({ ...m, chat: v.chat, platform: v.platform })),
       })),
+    );
+  });
+
+  /**
+   * Every group the agent is in, for its settings (DESIGN.md "群聊"): quiet ones too, which the
+   * activity's latest conversations leave out. Groups the owner turned away are not listed: nothing
+   * said there reaches the agent. Most recently active first.
+   */
+  app.get("/v1/admin/agents/:id/groups", (c) => {
+    const agent = mingle.agent(c.req.param("id"));
+    return c.json(
+      store
+        .agentChats(agent.id)
+        .filter((chat) => chat.kind === "group" && chat.access !== "blocked")
+        .map((chat) => {
+          const settable = mingle.hasChannel(chat.platform) && Boolean(mingle.channel(chat.platform).groupMessages);
+          return {
+            chat: { id: chat.id, kind: chat.kind, name: chat.name },
+            platform: chat.platform,
+            connection: chat.connectionId,
+            // As in the conversations: null where the chat app only sends the bot what @s it.
+            listen: settable ? chat.listen : null,
+            hearing: settable && chat.listen ? mingle.hearingView(chat) : null,
+            botTurnLimit: chat.botTurnLimit,
+            // As in the conversations: only where the bot is connected and can show progress.
+            groupProgress: mingle.liveConnection(chat.connectionId)?.startLive ? chat.groupProgress : undefined,
+            latestAt: chat.lastAt,
+          };
+        }),
     );
   });
 
@@ -1217,6 +1252,17 @@ export function createApi(mingle: Mingle): Hono<Env> {
     return c.json({ settled });
   });
 
+  app.put("/v1/admin/agents/:id/chats/:chatId/bot-turn-limit", async (c) => {
+    const agent = mingle.agent(c.req.param("id"));
+    const chatId = c.req.param("chatId");
+    if (store.agentChat(agent.id, chatId)?.kind !== "group") throw notFound("chat", chatId);
+    const limit = (await c.req.json<{ limit?: unknown } | null>())?.limit;
+    if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 100)
+      throw new MingleError("bot_turn_limit_invalid", "send an integer from 1 to 100 as limit");
+    store.setBotTurnLimit(chatId, limit);
+    return c.json({ limit });
+  });
+
   /**
    * The owner sets a group to hear everything, or only what is addressed to the agent (docs/spec.md
    * 4.2): `{ "listen": true }` or `{ "listen": false }`.
@@ -1227,6 +1273,16 @@ export function createApi(mingle: Mingle): Hono<Env> {
       throw new MingleError("listen_invalid", 'send { "listen": true } or { "listen": false }');
     mingle.setListen(c.req.param("id"), c.req.param("chatId"), listen);
     return c.json({ listen });
+  });
+
+  app.put("/v1/admin/agents/:id/chats/:chatId/group-progress", async (c) => {
+    const agent = mingle.agent(c.req.param("id"));
+    const chatId = c.req.param("chatId");
+    if (store.agentChat(agent.id, chatId)?.kind !== "group") throw notFound("chat", chatId);
+    const on = (await c.req.json<{ on?: unknown } | null>())?.on;
+    if (typeof on !== "boolean") throw new MingleError("group_progress_invalid", "send a boolean as on");
+    store.setGroupProgress(chatId, on);
+    return c.json({ on });
   });
 
   /**
@@ -1506,6 +1562,18 @@ export function createApi(mingle: Mingle): Hono<Env> {
     if (found.disabled) throw new MingleError(found.disabled.code, found.disabled.reason);
   };
 
+  // Native levels differ by model. Reject an invalid choice before it can break startup.
+  const requireEffort = async (harness: string, model: string | null, effort: string) => {
+    const list = await mingle.harnessModels(harness);
+    if (list.kind === "ok") {
+      const selected = model
+        ? list.models.find((m) => m.id === model)
+        : (list.models.find((m) => m.isDefault) ?? list.models.find((m) => m.id === "default"));
+      if (!selected?.disabled && selected?.effortLevels?.includes(effort)) return;
+    }
+    throw new MingleError("effort_unavailable", "Choose a reasoning effort supported by this model or leave it unset.");
+  };
+
   app.put("/v1/admin/agents/order", async (c) => {
     const body = await c.req.json<{ ids?: unknown }>().catch(() => null);
     if (
@@ -1519,8 +1587,9 @@ export function createApi(mingle: Mingle): Hono<Env> {
   });
 
   app.post("/v1/admin/agents", async (c) => {
-    const body = await c.req.json<{ name: string; role?: string; harness: string; model?: string }>();
+    const body = await c.req.json<{ name: string; role?: string; harness: string; model?: string; effort?: string }>();
     await requireHarness(body.harness);
+    if (body.effort != null) await requireEffort(body.harness, body.model ?? null, body.effort);
     return c.json(
       agentView(
         mingle.createAgent({
@@ -1528,6 +1597,7 @@ export function createApi(mingle: Mingle): Hono<Env> {
           role: body.role ?? "",
           harness: body.harness,
           model: body.model ?? null,
+          effort: body.effort ?? null,
         }),
       ),
     );
@@ -1536,12 +1606,21 @@ export function createApi(mingle: Mingle): Hono<Env> {
   app.get("/v1/admin/agents/:id", (c) => c.json(agentView(mingle.agent(c.req.param("id")))));
 
   app.patch("/v1/admin/agents/:id", async (c) => {
-    const body = await c.req.json<{ name?: string; harness?: string; model?: string | null }>();
-    // A model-only change still opens the session on the current harness.
-    if (body.harness !== undefined || body.model !== undefined) {
-      await requireHarness(body.harness ?? mingle.agent(c.req.param("id")).harness);
+    const body = await c.req.json<Partial<Pick<Agent, "name" | "harness" | "model" | "effort">>>();
+    const id = c.req.param("id");
+    if (body.harness !== undefined || body.model !== undefined || body.effort !== undefined) {
+      const agent = mingle.agent(id);
+      const harness = body.harness ?? agent.harness;
+      await requireHarness(harness);
+      if (body.effort != null) {
+        await requireEffort(harness, body.model === undefined ? agent.model : body.model, body.effort);
+        // A slow model probe must not apply an old choice to a different brain.
+        const latest = mingle.agent(id);
+        if (latest.harness !== agent.harness || latest.model !== agent.model)
+          throw new MingleError("effort_unavailable", "The model changed. Choose the reasoning effort again.", 409);
+      }
     }
-    return c.json(agentView(await mingle.updateAgent(c.req.param("id"), body)));
+    return c.json(agentView(await mingle.updateAgent(id, body)));
   });
 
   /** The picture as the raw request body: PNG, JPEG or WebP, judged by its bytes. */

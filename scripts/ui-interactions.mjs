@@ -38,6 +38,7 @@ const LOCALES = {
     profileTitle: "Name and picture",
     envAdd: "Add",
     activity: "Activity",
+    chat: "Chat",
     pause: "Pause",
     closeTask: "Close task: ",
     closeTaskYes: "Close task",
@@ -57,6 +58,10 @@ const LOCALES = {
     handoffSend: "Hand to Alex",
     handoffWaiting: "Waiting for that conversation to run the command",
     handoffCopyFailed: "Could not copy. Select the prompt and copy it yourself.",
+    groupSettings: "Group settings",
+    groupListening: "Listening",
+    groupTier: "Keeping up in a conversation",
+    groupBotTurns: "Consecutive bot turns",
     handoffFeed: "You handed Alex a handoff",
     paused: "Paused",
     pausedCard: "is paused",
@@ -107,6 +112,7 @@ const LOCALES = {
     profileTitle: "名字和头像",
     envAdd: "添加",
     activity: "动态",
+    chat: "私聊",
     pause: "暂停",
     closeTask: "关闭任务：",
     closeTaskYes: "关闭任务",
@@ -126,6 +132,10 @@ const LOCALES = {
     handoffSend: "交给 Alex",
     handoffWaiting: "等待那段对话运行命令",
     handoffCopyFailed: "没能复制，请选中提示词自己复制。",
+    groupSettings: "群设置",
+    groupListening: "听消息",
+    groupTier: "在聊时回得多快",
+    groupBotTurns: "机器人连续唤醒上限",
     handoffFeed: "你交给 Alex 一份交接",
     paused: "已暂停",
     pausedCard: "已暂停",
@@ -539,6 +549,59 @@ export async function reviewInteractions({
     const backToList = async (labels) => {
       await clickEl(await until("back button", backCenter, labels.settings));
       await until("settings list", chatAppRows);
+    };
+    const groupRowCenter = () => {
+      const row = document.querySelector('button[id^="group-"]');
+      if (!row) return null;
+      row.scrollIntoView({ block: "center" });
+      const r = row.getBoundingClientRect();
+      return r.width && r.height ? { x: r.left + r.width / 2, y: r.top + r.height / 2, id: row.id } : null;
+    };
+    const groupPageShown = (listening, tier) => {
+      const heads = [...document.querySelectorAll("h2")].map((h) => h.textContent.trim());
+      return (heads.includes(listening) && document.body.textContent.includes(tier)) || null;
+    };
+    // Group settings live in the agent's settings (DESIGN.md "群聊"): the activity only links there,
+    // the settings list every group, a row opens the group's own page, and back lands on that row.
+    const groupScenario = async (localeName, labels, width) => {
+      await clickEl(await call(centerOfText, "header", '[role="radio"]', labels.activity));
+      assert(
+        await call(
+          (tier, turns) => !document.body.textContent.includes(tier) && !document.body.textContent.includes(turns),
+          labels.groupTier,
+          labels.groupBotTurns,
+        ),
+        "the activity still shows group settings",
+      );
+      const link = await until(
+        "group settings link",
+        (wanted) => {
+          const el = document.querySelector(`main button[title="${wanted}"], button[title="${wanted}"]`);
+          if (!el) return null;
+          el.scrollIntoView({ block: "nearest" });
+          const r = el.getBoundingClientRect();
+          return r.width && r.height ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null;
+        },
+        labels.groupSettings,
+      );
+      await clickEl(link);
+      await until("group page from the activity", groupPageShown, labels.groupListening, labels.groupTier);
+      assert(
+        await call((wanted) => document.body.textContent.includes(wanted), labels.groupBotTurns),
+        "bot turn limit missing from the group page",
+      );
+      assert(await call(pageFits), "group page overflows horizontally");
+      await shot(`${localeName}-${width}-group-page`);
+      await clickEl(await until("back button", backCenter, labels.settings));
+      const row = await until("group rows", groupRowCenter);
+      await shot(`${localeName}-${width}-settings-groups`);
+      await clickEl(row);
+      await until("group page from its row", groupPageShown, labels.groupListening, labels.groupTier);
+      await clickEl(await until("back button", backCenter, labels.settings));
+      const focused = await until("group row focused", () =>
+        document.activeElement?.id?.startsWith("group-") ? document.activeElement.id : null,
+      );
+      assert(focused === row.id, `back landed on ${focused}, opened ${row.id}`);
     };
 
     // Fixture state for the install mock, kept in sessionStorage so reloads keep it.
@@ -971,6 +1034,8 @@ export async function reviewInteractions({
           }
           await backToList(labels);
         }
+
+        await groupScenario(localeName, labels, width);
 
         assert(
           await call(() => !document.querySelector('header button[aria-haspopup="menu"]')),
@@ -1467,12 +1532,16 @@ export async function reviewInteractions({
         [...document.querySelectorAll('header [role="radio"]')].some(
           (b) => b.textContent.trim() === label && b.getAttribute("aria-checked") === "true",
         );
-      if (modifier === 4) await press("}", "BracketRight", 221, modifier | 8);
-      else await press("PageDown", "PageDown", 34, modifier);
-      await until("settings tab by shortcut", tabChecked, labels.settings);
-      if (modifier === 4) await press("{", "BracketLeft", 219, modifier | 8);
-      else await press("PageUp", "PageUp", 33, modifier);
-      await until("activity tab by shortcut", tabChecked, labels.activity);
+      for (const label of [labels.chat, labels.settings]) {
+        if (modifier === 4) await press("}", "BracketRight", 221, modifier | 8);
+        else await press("PageDown", "PageDown", 34, modifier);
+        await until(`${label} tab by shortcut`, tabChecked, label);
+      }
+      for (const label of [labels.chat, labels.activity]) {
+        if (modifier === 4) await press("{", "BracketLeft", 219, modifier | 8);
+        else await press("PageUp", "PageUp", 33, modifier);
+        await until(`${label} tab by shortcut`, tabChecked, label);
+      }
 
       // Holding the modifier alone shows every shortcut beside its button; letting go hides them.
       const hintsShown = () => {
@@ -1495,7 +1564,7 @@ export async function reviewInteractions({
       await sleep(200);
       assert(await call(hintsHidden), `${tag}: hints showed before the hold delay`);
       const shown = await until("hints while held", hintsShown);
-      // Two tabs, at least two agents, New agent and Settings.
+      // The next tab, at least two agents, New agent and Settings.
       assert(shown >= (width < 768 ? 2 : 6), `${tag}: only ${shown} hints`);
       assert(await call(pageFits), `${tag}: horizontal overflow with hints`);
       await shot(`${localeName}-${width}-shortcut-hints`);
@@ -2019,20 +2088,23 @@ export async function reviewInteractions({
         labels.ignored,
       );
 
-      // The real API agrees: nothing left needing the owner, the record is ignored.
+      // Ignoring the group message must leave Alex's unrelated private-chat failure intact.
+      const remaining = agentSlug === slug ? ["mL7"] : [];
       const auth = { headers: { authorization: `Bearer ${token}` } };
       const summary = await (await fetch(`${url}/v1/admin/summary`, auth)).json();
       const agentSummary = summary.agents.find((a) => a.slug === agentSlug);
       assert(
-        agentSummary && agentSummary.failed === 0 && agentSummary.unanswered === 0,
-        `${tag}: summary still counts ${JSON.stringify(agentSummary)}`,
+        agentSummary && agentSummary.failed === remaining.length && agentSummary.unanswered === 0,
+        `${tag}: unexpected summary counts ${JSON.stringify(agentSummary)}`,
       );
       const activity = await (await fetch(`${url}/v1/admin/agents/${agentSlug}/activity`, auth)).json();
       const record = activity.find((m) => m.body === bodyText);
       assert(record?.state === "ignored" && record.triggers, `${tag}: message not ignored ${JSON.stringify(record)}`);
+      const retryable = activity.filter((m) => m.state === "failed" || m.state === "unanswered");
       assert(
-        !activity.some((m) => m.state === "failed" || m.state === "unanswered"),
-        `${tag}: agent still has retryable messages`,
+        retryable.length === remaining.length &&
+          retryable.every((m) => m.state === "failed" && remaining.includes(m.id)),
+        `${tag}: ignoring a message changed other retryable messages`,
       );
     };
 
@@ -2059,41 +2131,43 @@ export async function reviewInteractions({
         await until("remote location", () =>
           document.body.textContent.includes("developer@remote-development-machine.example"),
         );
+        const remoteStatus = (label) =>
+          document
+            .querySelector("header")
+            ?.textContent.includes(`${label} · developer@remote-development-machine.example`);
+        assert(await call(remoteStatus, zh ? "在做 2 件事" : "2 under way"), "remote header missing active work");
         assert(await call(pageFits), "remote status overflows");
         await shot(`${localeName}-${width}-ssh-online`);
         await spaNav("/new");
-        // Running elsewhere is a word in the brain step's hint, not a field above the form.
-        await until(
-          "location word",
-          (label) => !!document.querySelector(`main button[aria-label="${label}"]`),
-          zh ? "运行位置" : "Run on",
+        const locationGroup = `main [role="radiogroup"][aria-label="${zh ? "运行位置" : "Run on"}"]`;
+        const remoteChoice = await until(
+          "location picker",
+          centerOfText,
+          locationGroup,
+          '[role="radio"]',
+          zh ? "远端 SSH" : "Remote SSH",
         );
-        // The chosen brain's model picker is a legitimate select here; only the SSH
-        // form's own controls may not take room before the location menu is opened.
         assert(
           await call(
-            (model) =>
-              [...document.querySelectorAll("main select")].every((s) => s.getAttribute("aria-label") === model) &&
-              !document.querySelector('input[placeholder="user@host"]'),
-            zh ? "模型" : "Model",
+            (labels) =>
+              [...document.querySelectorAll("main select")].every((s) =>
+                labels.includes(s.getAttribute("aria-label")),
+              ) && !document.querySelector('input[placeholder="user@host"]'),
+            zh ? ["模型", "思考强度"] : ["Model", "Reasoning effort"],
           ),
-          "location takes room before it is opened",
+          "SSH controls visible for a local agent",
         );
         await shot(`${localeName}-${width}-ssh-local`);
-        await clickEl(
-          await call(
-            (label) => {
-              const r = document.querySelector(`main button[aria-label="${label}"]`).getBoundingClientRect();
-              return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-            },
-            zh ? "运行位置" : "Run on",
-          ),
+        await clickEl(remoteChoice);
+        const addHost = await until(
+          "host picker",
+          centerOfText,
+          "main",
+          "button",
+          zh ? "添加 SSH 主机…" : "Add SSH host…",
         );
-        await until("location menu", () => document.querySelectorAll('[role="menuitemradio"]').length === 3);
         await shot(`${localeName}-${width}-ssh-menu`);
-        await clickEl(
-          await call(centerOfText, "body", '[role="menuitemradio"]', zh ? "添加 SSH 主机…" : "Add SSH host…"),
-        );
+        await clickEl(addHost);
         await until("host form", () => !!document.querySelector('input[placeholder="user@host"]'));
         await until("config aliases", () => !!document.querySelector('option[value="review-fixture"]'));
         assert(await call(pageFits), "SSH host form overflows");
@@ -2175,10 +2249,7 @@ export async function reviewInteractions({
           "host changed during installation",
         );
         assert(
-          await call(
-            (label) => !document.querySelector(`main button[aria-label="${label}"]`),
-            zh ? "运行位置" : "Run on",
-          ),
+          await call((group) => document.querySelectorAll(`${group} button:disabled`).length === 2, locationGroup),
           "location can be left during installation",
         );
         await shot(`${localeName}-${width}-ssh-install-running`);
@@ -2234,6 +2305,29 @@ export async function reviewInteractions({
           await call(() => JSON.parse(sessionStorage.getItem("mingle.ssh-installed")).host === "review-fixture"),
           "installation did not use the SSH config alias",
         );
+        const effort = zh ? "思考强度" : "Reasoning effort";
+        const model = zh ? "模型" : "Model";
+        const choose = (name, value) => {
+          const select = document.querySelector(`select[aria-label="${name}"]`);
+          select.value = value;
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+        };
+        const selection = (name) => document.querySelector(`select[aria-label="${name}"]`)?.value;
+        await until(
+          "default model effort",
+          (name) => !!document.querySelector(`select[aria-label="${name}"] option[value="high"]`),
+          effort,
+        );
+        await call(choose, effort, "high");
+        await call(choose, model, "plain");
+        assert((await call(selection, effort)) == null, "effort shown on a model without levels");
+        await call(choose, model, "deep");
+        assert((await call(selection, effort)) === "", "effort leaked across models");
+        await call(choose, effort, "xhigh");
+        await call(
+          (name) => document.querySelector(`select[aria-label="${name}"]`).scrollIntoView({ block: "center" }),
+          effort,
+        );
         assert(await call(pageFits), "remote brain form overflows");
         await shot(`${localeName}-${width}-ssh-ready`);
         await call(setInput, "input[aria-label]", "Remote companion");
@@ -2254,6 +2348,23 @@ export async function reviewInteractions({
           ),
           "created agent used local harness",
         );
+        assert(
+          await call(() => JSON.parse(sessionStorage.getItem("mingle.ssh-created")).effort === "xhigh"),
+          "creation lost effort",
+        );
+        await goto(`/a/ssh_0123456789ab~remote-review`, labels);
+        await clickEl(await call(centerOfText, "header", '[role="radio"]', labels.settings));
+        await until("settings effort", (name) => !!document.querySelector(`select[aria-label="${name}"]`), effort);
+        await call(choose, effort, "high");
+        await until(
+          "saved effort",
+          (name) => document.querySelector(`select[aria-label="${name}"]:enabled`)?.value === "high",
+          effort,
+        );
+        assert(await call(pageFits), "brain settings overflow");
+        await shot(`${localeName}-${width}-ssh-effort`);
+        await call(choose, effort, "");
+        await until("clear effort", () => !sessionStorage.getItem("mingle.ssh-effort"));
         await call(() => sessionStorage.setItem("mingle.ssh-review", "offline"));
         await goto(`/a/ssh_0123456789ab~remote-review`, labels);
         await until(
@@ -2261,6 +2372,7 @@ export async function reviewInteractions({
           (text) => document.body.textContent.includes(text),
           zh ? "SSH 暂时无法连接" : "SSH is unreachable",
         );
+        assert(await call(remoteStatus, zh ? "状态未知" : "Status unknown"), "remote header shows stale work");
         assert(await call(pageFits), "unreachable remote page overflows");
         await shot(`${localeName}-${width}-ssh-offline`);
         // A rebooted host is prepared again from its agent's page, in place.

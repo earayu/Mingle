@@ -1,3 +1,4 @@
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Runtime, Session } from "@botiverse/oar";
 import { type ScriptedTurn, scriptedRuntime } from "@botiverse/oar/testing";
@@ -5,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Lines, MAX_LINES } from "../src/core/lines.ts";
 import { renderManual } from "../src/core/manual.ts";
 import { type Harness, type HarnessEvents, oarHarness } from "../src/harness/harness.ts";
-import { messageIds, type Rig, rig, runCli, until } from "./helpers.ts";
+import { messageIds, type Rig, rig, runCli, runCliNode, until } from "./helpers.ts";
 
 /** Several things at once (docs/spec.md 4.13): lines beside the main session. */
 
@@ -23,6 +24,43 @@ const fromOf = (input: string) => input.match(/\[task=t\w+ from=(m\w+)/)?.[1] as
 const taskOf = (input: string) => input.match(/\[task=(t\w+)/)?.[1] as string;
 
 describe("lines", () => {
+  it("finishes the active turn and applies a new effort to the next session and parallel task", async () => {
+    const gate = Promise.withResolvers<void>();
+    const opened: (string | null)[] = [];
+    current = await rig(
+      async (t) => {
+        if (isLine(t)) {
+          await runCli(env(t), ["task", "done", taskOf(t.input)], "Checked.");
+          return;
+        }
+        await gate.promise;
+        const id = messageIds(t.input)[0] as string;
+        await runCli(env(t), ["task", "run", "Check", "--from", id], "Check in parallel.");
+        await runCli(env(t), ["message", "reply", id], "Started.");
+      },
+      {
+        wrap: (h) => ({
+          ...h,
+          open: ({ effort, ...options }, events) => {
+            opened.push(effort ?? null);
+            return h.open(options, events);
+          },
+        }),
+      },
+    );
+    const { agentId, mingle, channel } = current;
+    channel.receive({ text: "Check this" });
+    try {
+      await until(() => current?.turns.length === 1);
+      await mingle.updateAgent(agentId, { effort: "high" });
+      expect(opened).toEqual([null]);
+    } finally {
+      gate.resolve();
+    }
+    await until(() => channel.sent.some((m) => m.text === "Started.") && opened.length >= 3);
+    expect(opened).toEqual([null, "high", "high"]);
+  });
+
   it("works on a long task beside the main session, answers in the chat, and takes follow-ups", async () => {
     const front: string[] = [];
     const line: string[] = [];
@@ -58,6 +96,17 @@ describe("lines", () => {
 
     channel.receive({ text: "@Alex Fix the login on Safari" });
     await until(() => task && channel.sent.some((m) => m.text === "On it.") && !mingle.runtime(agentId)?.busy);
+    // Both the console and the menu need the count without changing the main session's status.
+    for (const path of ["/v1/admin/status", "/v1/admin/summary"]) {
+      const { agents } = (await current.admin("GET", path)).json as { agents: unknown[] };
+      expect(agents[0]).toMatchObject({ status: "idle", doing: 1 });
+    }
+    writeFileSync(
+      join(current.home, "runtime.json"),
+      JSON.stringify({ url: current.url, adminToken: mingle.adminToken }),
+    );
+    const status = await runCliNode({ MINGLE_HOME: current.home }, ["status"]);
+    expect(status.stdout).toContain("  1 under way\n");
     // While the line works, the main session answers something else at once.
     channel.receive({ text: "@Alex when is the meeting?" });
     await until(() => channel.sent.some((m) => m.text === "10:30."));

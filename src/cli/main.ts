@@ -53,6 +53,7 @@ const OPTIONS = {
   name: { type: "string" },
   harness: { type: "string" },
   model: { type: "string" },
+  effort: { type: "string" },
   role: { type: "string" },
   "role-file": { type: "string" },
   "remove-home": { type: "boolean" },
@@ -786,6 +787,7 @@ async function adminCommand(group: string, action: string | undefined, args: str
         name,
         harness,
         model: flags.model,
+        effort: flags.effort,
         role,
       });
       print(agent, () => `created ${agent.name} (${agent.slug}), home ${agent.home}`);
@@ -943,6 +945,8 @@ interface AgentView {
   model: string | null;
   status: string;
   statusDetail: string | null;
+  doing: number;
+  remote?: { reachable: boolean };
   home: string;
   connections: { id: string; platform: string; bot: string | null; state: string; owner: boolean }[];
 }
@@ -951,10 +955,13 @@ function agentLine(a: AgentView): string {
   const conns = a.connections.map(
     (c) => `${c.platform}:${c.bot ?? "?"} ${c.state}${c.owner ? "" : " (no owner yet)"} [${c.id}]`,
   );
-  return [
-    `${a.name} (${a.slug})  ${a.harness}  ${a.status}${a.statusDetail ? `: ${a.statusDetail}` : ""}`,
-    ...conns.map((c) => `  ${c}`),
-  ].join("\n");
+  let status = a.status + (a.statusDetail ? `: ${a.statusDetail}` : "");
+  if (a.remote?.reachable === false) status = "status unknown";
+  else if (a.doing > 0 && a.status !== "paused" && a.status !== "offline") {
+    status =
+      a.status === "idle" ? `${a.doing} under way` : `${status} · ${a.doing} ${a.doing === 1 ? "task" : "tasks"}`;
+  }
+  return [`${a.name} (${a.slug})  ${a.harness}  ${status}`, ...conns.map((c) => `  ${c}`)].join("\n");
 }
 
 // --------------------------------------------------------------------- log
@@ -1144,7 +1151,7 @@ For the owner:
   mingle proxy [system|off|set <url>]      show or change outbound network proxy settings
   mingle status                            agents and their connections
   mingle harnesses                         harnesses installed on this computer
-  mingle agent create --name <n> --harness <id> [--model <m>] [--role <text> | --role-file <path>]
+  mingle agent create --name <n> --harness <id> [--model <m>] [--effort <level>] [--role <text> | --role-file <path>]
   mingle agent model <agent> <model|default>
                                            switch the model mid-session; the conversation is kept
   mingle agent role <agent>                replace ROLE.md from standard input

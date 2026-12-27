@@ -186,6 +186,7 @@ export interface AgentView {
   avatar: string | null;
   harness: string;
   model: string | null;
+  effort: string | null;
   status: AgentStatus;
   statusDetail: string | null;
   /** With status "error": auth, quota, billing, model_unavailable, ... or null when unknown. */
@@ -360,13 +361,34 @@ export interface Conversation {
   platform: Platform;
   /** A group: whether it hears everything said there. Null where that cannot be set (docs/spec.md 4.2). */
   listen: boolean | null;
+  /** Only on groups, absent on older hosts. */
+  botTurnLimit?: number;
+
   /** A group that hears everything: the pace the agent set, or the slowing in force (docs/spec.md 4.2). */
   hearing: Hearing | null;
+  /** Available for connected group chats that support live replies. */
+  groupProgress?: boolean;
   latestAt: number;
   /** Older messages not shown; read them with `cursor` as `before`. */
   earlier: number;
   cursor: number | null;
   messages: Activity[];
+}
+
+/** A group the agent is in, with its settings, for the agent's settings (DESIGN.md "群聊"). */
+export interface GroupView {
+  chat: { id: string; kind: "group"; name: string | null };
+  platform: Platform;
+  /** The bot that is in the group. */
+  connection: string;
+  /** Whether it hears everything said there; null where the chat app only sends the bot what @s it. */
+  listen: boolean | null;
+  hearing: Hearing | null;
+  /** How many bot turns in a row it answers before waiting for a person; absent on older hosts. */
+  botTurnLimit?: number;
+  /** Whether it shows temporary progress messages; only where the bot is connected and can. */
+  groupProgress?: boolean;
+  latestAt: number | null;
 }
 
 export interface Harness {
@@ -392,6 +414,7 @@ export interface Model {
   id: string;
   name: string;
   isDefault?: boolean;
+  effortLevels?: string[];
   provider?: string;
   disabled?: string;
 }
@@ -570,14 +593,14 @@ export const api = {
   answerJob: (id: string, value: string) => call("POST", `/v1/admin/jobs/${id}/answer`, { value }),
   cancelJob: (id: string) => call("DELETE", `/v1/admin/jobs/${id}`),
   models: (harness: string) => call<ModelList>("GET", `/v1/admin/harnesses/${harness}/models`),
-  updateAgent: (id: string, patch: { name?: string; harness?: string; model?: string | null }) =>
+  updateAgent: (id: string, patch: Partial<Pick<AgentView, "name" | "harness" | "model" | "effort">>) =>
     call<AgentView>("PATCH", `/v1/admin/agents/${id}`, patch),
   platforms: (remote?: string) => call<PlatformInfo[]>("GET", "/v1/admin/platforms", undefined, remote),
   setup: (platform: Platform, remote?: string) =>
     call<SetupState>("GET", `/v1/admin/platforms/${platform}/setup`, undefined, remote),
   setupAction: (platform: Platform, action: string, remote?: string) =>
     call<SetupState>("POST", `/v1/admin/platforms/${platform}/setup/${action}`, undefined, remote),
-  createAgent: (input: { name: string; role: string; harness: string; model?: string }) =>
+  createAgent: (input: { name: string; role: string; harness: string; model?: string; effort?: string }) =>
     call<AgentView>("POST", "/v1/admin/agents", input),
   reorderAgents: (ids: string[]) => call<{ ids: string[] }>("PUT", "/v1/admin/agents/order", { ids }),
   setAvatar: (id: string, image: Blob) => call<AgentView>("PUT", `/v1/admin/agents/${id}/avatar`, image),
@@ -610,10 +633,14 @@ export const api = {
       `/v1/admin/agents/${id}/${kind === "contact" ? "contacts" : "chats"}/${targetId}/access`,
       { access },
     ),
+  setBotTurnLimit: (id: string, chatId: string, limit: number) =>
+    call<{ limit: number }>("PUT", `/v1/admin/agents/${id}/chats/${chatId}/bot-turn-limit`, { limit }),
   setListen: (id: string, chatId: string, listen: boolean) =>
     call<{ listen: boolean }>("PUT", `/v1/admin/agents/${id}/chats/${chatId}/listen`, { listen }),
   resetHearing: (id: string, chatId: string) =>
     call<Hearing>("DELETE", `/v1/admin/agents/${id}/chats/${chatId}/hearing`),
+  setGroupProgress: (id: string, chatId: string, on: boolean) =>
+    call<{ on: boolean }>("PUT", `/v1/admin/agents/${id}/chats/${chatId}/group-progress`, { on }),
   setHearTier: (id: string, chatId: string, tier: HearTier | null) =>
     call<Hearing>("PUT", `/v1/admin/agents/${id}/chats/${chatId}/hearing`, { tier }),
   /** One name at a time, applied on the server to the list as it is now. */
@@ -635,6 +662,7 @@ export const api = {
     call<{ person: string }>("POST", `/v1/admin/agents/${id}/people/link`, { contacts }),
   unlinkContact: (id: string, contact: string) =>
     call<{ ok: true }>("POST", `/v1/admin/agents/${id}/people/unlink`, { contact }),
+  groups: (id: string) => call<GroupView[]>("GET", `/v1/admin/agents/${id}/groups`),
   conversations: (id: string, page?: { chat: string; before: number }) =>
     call<Conversation[]>(
       "GET",

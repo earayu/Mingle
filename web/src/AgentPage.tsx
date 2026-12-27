@@ -9,12 +9,9 @@ import {
   api,
   type ConnectionView,
   type Conversation,
+  type GroupView,
   type HandoffView,
   type Harness,
-  type Hearing,
-  type HearingSettings,
-  type HearTier,
-  hearingSettings,
   type Reminder,
   type Task,
 } from "./api.ts";
@@ -29,6 +26,7 @@ import {
   ReconnectButton,
 } from "./ChatApps.tsx";
 import { fetchCached, peek, prefetchCached, reconcileList, remember, useCached } from "./cache.ts";
+import { focusGroupRow, GroupList, GroupPage, groupsFrom } from "./Groups.tsx";
 import { HandoffItem, HandoffSection } from "./Handoff.tsx";
 import { errorText, type MessageKey, statusDetailText, type Translate, useI18n } from "./i18n.ts";
 import { ModelPicker } from "./NewAgent.tsx";
@@ -49,7 +47,6 @@ import {
   Group,
   GroupRow,
   HarnessIcon,
-  Input,
   PageHeader,
   PauseIcon,
   PlayIcon,
@@ -58,6 +55,7 @@ import {
   Section,
   Segmented,
   Select,
+  SettingsIcon,
   Shortcut,
   Spinner,
   StatusDot,
@@ -117,6 +115,20 @@ export const AgentPage = memo(function AgentPage({
   const openBot = agent.connections.find((c) => c.id === bot);
   // Back from a bot's page lands on its row; a removed bot has no row to land on.
   const [backTo, setBackTo] = useState<string | null>(null);
+  // The group whose own page is open in settings, and the group row to land on back from it.
+  const [groupId, setGroupId] = useState<string | null>(null);
+  const [groupBackTo, setGroupBackTo] = useState<string | null>(null);
+  // Every group the agent is in, read while the settings show them (DESIGN.md "群聊").
+  const groupsRead = useCached<GroupView[]>(tab === "settings" ? `groups:${agent.id}` : null, () =>
+    api.groups(agent.id),
+  );
+  // A host on a Mingle from before the list (SSH, 0.4.26 and earlier): the groups in the latest activity.
+  const groupsMissing = groupsRead.error instanceof ApiError && groupsRead.error.status === 404;
+  const groups = groupsMissing ? groupsFrom(conversations) : groupsRead.value;
+  const openGroup = groupId ? groups?.find((g) => g.chat.id === groupId) : undefined;
+  const reloadGroups = groupsRead.reload;
+  // A group's page shows what the agent is doing there now; the list only needs to stay current.
+  usePolling(reloadGroups, groupId ? 2500 : 8000, tab === "settings" && !groupsMissing);
 
   // From the getting-started card: land on the handoff section of the settings.
   useLayoutEffect(() => {
@@ -134,8 +146,31 @@ export const AgentPage = memo(function AgentPage({
 
   // A bot's page opens at its top; back on the list, its row is where the eye was.
   useLayoutEffect(() => {
-    if (bot) scrollerRef.current?.scrollTo({ top: 0 });
-  }, [bot]);
+    if (bot || groupId) scrollerRef.current?.scrollTo({ top: 0 });
+  }, [bot, groupId]);
+  useLayoutEffect(() => {
+    if (!groupBackTo || groupId) return;
+    focusGroupRow(groupBackTo);
+    setGroupBackTo(null);
+  }, [groupBackTo, groupId]);
+  // A group not in the list may only be newer than the list read last: read again before deciding
+  // it is gone (turned away, its bot removed) and its page has nothing left to show.
+  const [groupGone, setGroupGone] = useState<string | null>(null);
+  useEffect(() => {
+    if (!groupId || !groups || openGroup) return;
+    let current = true;
+    void reloadGroups().finally(() => {
+      if (current) setGroupGone(groupId);
+    });
+    return () => {
+      current = false;
+    };
+  }, [groupId, groups, openGroup, reloadGroups]);
+  useEffect(() => {
+    if (!groupGone) return;
+    if (groupGone === groupId && !openGroup) setGroupId(null);
+    setGroupGone(null);
+  }, [groupGone, groupId, openGroup]);
   useLayoutEffect(() => {
     if (!backTo || bot) return;
     focusChatAppRow(backTo);
@@ -220,6 +255,8 @@ export const AgentPage = memo(function AgentPage({
     setHandoffRequest(0);
     setBot(null);
     setBackTo(null);
+    setGroupId(null);
+    setGroupBackTo(null);
   }, [agent.id]);
   useEffect(() => {
     if (requestedTab) setTab(requestedTab.tab);
@@ -335,6 +372,12 @@ export const AgentPage = memo(function AgentPage({
   );
   const connect = useCallback(() => onNavigate({ kind: "connect", slug: agent.slug }), [agent.slug, onNavigate]);
   const openChatTab = useCallback(() => setTab("chat"), []);
+  // From a group in the activity: straight to its settings page.
+  const openGroupSettings = useCallback((chatId: string) => {
+    setTab("settings");
+    setBot(null);
+    setGroupId(chatId);
+  }, []);
   const prefetchTab = useCallback(
     (next: Tab) => {
       if (next === "chat") {
@@ -343,6 +386,7 @@ export const AgentPage = memo(function AgentPage({
         prefetchCached(`env:${agent.id}`, () => api.env(agent.id), 10_000);
         prefetchCached("harnesses", api.harnesses, 15_000);
         prefetchCached(`contacts:${agent.id}`, () => api.contacts(agent.id), 10_000);
+        prefetchCached(`groups:${agent.id}`, () => api.groups(agent.id), 10_000);
       } else {
         prefetchCached(`conversations:${agent.id}`, () => api.conversations(agent.id));
         prefetchCached(`handoffs:${agent.id}`, () => api.handoffs(agent.id));
@@ -392,12 +436,7 @@ export const AgentPage = memo(function AgentPage({
         leading={<Avatar name={agent.name} src={agent.avatar} size={26} />}
         title={agent.name}
         meta={
-          <AgentStatusText
-            status={agent.status}
-            detail={agent.statusDetail}
-            where={agent.remote}
-            {...(agent.doing ? { more: t("agent.doing", { count: String(agent.doing) }) } : {})}
-          />
+          <AgentStatusText status={agent.status} doing={agent.doing} detail={agent.statusDetail} where={agent.remote} />
         }
         actions={
           <>
@@ -468,6 +507,20 @@ export const AgentPage = memo(function AgentPage({
                     void refreshActivity();
                   }}
                 />
+              ) : tab === "settings" && groupId ? (
+                openGroup ? (
+                  <GroupPage
+                    agent={agent}
+                    group={openGroup}
+                    onBack={() => {
+                      setGroupBackTo(openGroup.chat.id);
+                      setGroupId(null);
+                    }}
+                    onChanged={groupsMissing ? refreshActivity : reloadGroups}
+                  />
+                ) : (
+                  <Waiting>{t("groups.loading")}</Waiting>
+                )
               ) : tab === "settings" ? (
                 <>
                   <Profile agent={agent} onSaved={onChanged} />
@@ -489,6 +542,14 @@ export const AgentPage = memo(function AgentPage({
                       }}
                     />
                   </section>
+                  <GroupList
+                    agent={agent}
+                    groups={groups}
+                    error={Boolean(groupsRead.error) && !groupsMissing}
+                    reveal={groupBackTo}
+                    onOpen={setGroupId}
+                    onRetry={() => void reloadGroups()}
+                  />
                   <AgentEnv agent={agent} />
                   <div ref={handoffRef} tabIndex={-1} className="rounded-card focus:outline-none">
                     <HandoffSection agent={agent} handoffs={handoffs} onSent={() => void refreshActivity()} />
@@ -568,6 +629,7 @@ export const AgentPage = memo(function AgentPage({
                       onHandoff={() => {
                         setTab("settings");
                         setBot(null);
+                        setGroupId(null);
                         setHandoffRequest((n) => n + 1);
                       }}
                     />
@@ -590,6 +652,7 @@ export const AgentPage = memo(function AgentPage({
                         onRetry={retry}
                         onIgnore={ignore}
                         onOpenChat={openChatTab}
+                        onOpenGroup={openGroupSettings}
                       />
                     ) : activityError ? null : (
                       <div className="flex flex-col items-start gap-3 rounded-card border border-line bg-bg2 p-5">
@@ -638,6 +701,7 @@ export const AgentPage = memo(function AgentPage({
               agent={agent}
               onManage={(connectionId) => {
                 setTab("settings");
+                setGroupId(null);
                 setBot(connectionId ?? null);
                 if (!connectionId) setManageRequest((n) => n + 1);
               }}
@@ -1629,13 +1693,13 @@ function Brain({
   );
   const [state, setState] = useState<"idle" | "saving" | "saved">("idle");
   const [error, setError] = useState<string | null>(null);
-  async function save(patch: { harness?: string; model?: string | null }) {
+  async function save(patch: Partial<Pick<AgentView, "harness" | "model" | "effort">>) {
     setState("saving");
     setError(null);
     try {
       await api.updateAgent(agent.id, patch);
+      await onSaved();
       setState("saved");
-      onSaved();
     } catch (e) {
       setError(errorText(t, e));
       setState("idle");
@@ -1673,15 +1737,15 @@ function Brain({
           </Select>
         </GroupRow>
         {current && !current.disabled ? (
-          <GroupRow>
-            <span className="min-w-0 flex-1">{t("create.model")}</span>
-            <ModelPicker
-              inline
-              harness={agent.harness}
-              value={agent.model ?? ""}
-              onChange={(id) => save({ model: id || null })}
-            />
-          </GroupRow>
+          <ModelPicker
+            inline
+            harness={agent.harness}
+            value={agent.model ?? ""}
+            effort={agent.effort ?? ""}
+            disabled={state === "saving"}
+            onChange={(id) => save({ model: id || null })}
+            onEffort={(level) => save({ effort: level || null })}
+          />
         ) : null}
       </Group>
       {missingCurrent ? (
@@ -2040,6 +2104,7 @@ const ActivityList = memo(function ActivityList({
   onRetry,
   onIgnore,
   onOpenChat,
+  onOpenGroup,
 }: {
   agent: AgentView;
   conversations: Conversation[];
@@ -2048,6 +2113,8 @@ const ActivityList = memo(function ActivityList({
   onIgnore: (ids: string[]) => Promise<void>;
   /** The private chat is read where it is written: its row opens it. */
   onOpenChat: () => void;
+  /** A group's settings live in the agent's settings; its row links there. */
+  onOpenGroup: (chatId: string) => void;
 }) {
   const nodes = useMemo(() => conversationTree(conversations), [conversations]);
   // The newest conversation opens by itself: what just happened reads at once, as the timeline did.
@@ -2118,6 +2185,7 @@ const ActivityList = memo(function ActivityList({
                   : ""
               }
               onToggle={row.node.platform === "local" ? onOpenChat : toggle}
+              onOpenGroup={onOpenGroup}
               onRetry={onRetry}
               onIgnore={onIgnore}
             />
@@ -2134,6 +2202,7 @@ const ConversationRow = memo(function ConversationRow({
   expanded,
   openThreads,
   onToggle,
+  onOpenGroup,
   onRetry,
   onIgnore,
 }: {
@@ -2143,6 +2212,7 @@ const ConversationRow = memo(function ConversationRow({
   /** Null-delimited ids of expanded child threads; scalar prop keeps memo hits when another row toggles. */
   openThreads: string;
   onToggle: (key: string) => void;
+  onOpenGroup: (chatId: string) => void;
   onRetry: (ids: string[]) => Promise<void>;
   onIgnore: (ids: string[]) => Promise<void>;
 }) {
@@ -2170,20 +2240,36 @@ const ConversationRow = memo(function ConversationRow({
     ...(node.threads.length ? [t("activity.threads", { count: String(node.threads.length) })] : []),
   ].join(" · ");
   const preview = node.own?.messages.length ? node.own.messages : (node.threads[0]?.messages ?? []);
+  // A group with settings: a way to them from its row. The settings themselves are not shown here.
+  const settable = kind === "group" && node.own !== undefined && node.own.listen !== null;
   return (
     <div>
-      <ConversationHead
-        id={node.key}
-        icon={<PlatformIcon platform={node.platform} size={20} />}
-        title={title}
-        where={where}
-        messages={all}
-        latestAt={node.latestAt}
-        expanded={expanded}
-        preview={preview}
-        dm={kind === "dm"}
-        onToggle={onToggle}
-      />
+      <div className="group/head relative">
+        <ConversationHead
+          id={node.key}
+          icon={<PlatformIcon platform={node.platform} size={20} />}
+          title={title}
+          where={where}
+          messages={all}
+          latestAt={node.latestAt}
+          expanded={expanded}
+          preview={preview}
+          dm={kind === "dm"}
+          trailing={settable}
+          onToggle={onToggle}
+        />
+        {settable ? (
+          <button
+            type="button"
+            aria-label={t("groups.settingsOf", { name: title })}
+            title={t("groups.settings")}
+            onClick={() => onOpenGroup(node.key)}
+            className="absolute top-[7px] right-2 grid size-7 place-items-center rounded-control text-ink3 transition-colors duration-[120ms] hover:bg-sel hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
+          >
+            <SettingsIcon />
+          </button>
+        ) : null}
+      </div>
       {expanded ? (
         <div className="rise">
           {node.own ? (
@@ -2241,6 +2327,7 @@ function ConversationHead({
   preview,
   thread = false,
   dm = false,
+  trailing = false,
   onToggle,
 }: {
   id: string;
@@ -2253,6 +2340,8 @@ function ConversationHead({
   preview: Activity[];
   thread?: boolean;
   dm?: boolean;
+  /** Leaves room on the right for a button that sits over the row. */
+  trailing?: boolean;
   onToggle: (key: string) => void;
 }) {
   const { t, locale } = useI18n();
@@ -2267,7 +2356,7 @@ function ConversationHead({
       data-conversation={id}
       aria-expanded={expanded}
       onClick={() => onToggle(id)}
-      className={`flex w-full gap-3 py-3 pr-4 text-left hover:bg-bg3 ${thread ? "" : "pl-4"}`}
+      className={`flex w-full gap-3 py-3 text-left hover:bg-bg3 group-hover/head:bg-bg3 ${trailing ? "pr-11" : "pr-4"} ${thread ? "" : "pl-4"}`}
     >
       {icon}
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -2346,251 +2435,6 @@ function personLabel(t: Translate, m: Activity | undefined): string {
   );
 }
 
-/**
- * Whether the agent hears everything said in this group, or only what is addressed to it
- * (docs/spec.md 4.2). Shown where the chat app sends the bot every message in its groups.
- */
-function ListenSwitch({ agent, conversation }: { agent: AgentView; conversation: Conversation }) {
-  const { t } = useI18n();
-  const [on, setOn] = useState(Boolean(conversation.listen));
-  const [saving, setSaving] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
-  // A poll that brings another answer (the owner changed it elsewhere) wins once nothing is saving.
-  useEffect(() => {
-    if (!saving) setOn(Boolean(conversation.listen));
-  }, [conversation.listen, saving]);
-  // What the agent set: shown until the next poll brings the owner's reset back.
-  const [hearing, setHearing] = useState(conversation.hearing);
-  useEffect(() => setHearing(conversation.hearing), [conversation.hearing]);
-  // Tier, names and status come from 0.4.7 on: a host on an older Mingle shows the switch and pace only.
-  const settings = hearingSettings(hearing);
-  const duration = (ms: number) => {
-    const minutes = Math.max(1, Math.round(ms / 60_000));
-    if (minutes % 1440 === 0) return t("listen.days", { count: String(minutes / 1440) });
-    return minutes % 60 === 0
-      ? t("listen.hours", { count: String(minutes / 60) })
-      : t("line.minutes", { count: String(minutes) });
-  };
-  const pace =
-    !on || !hearing
-      ? null
-      : hearing.pace === "muted"
-        ? t("listen.muted", { name: agent.name })
-        : hearing.pace === "every"
-          ? t("listen.every", { name: agent.name, duration: duration(hearing.everyMs ?? 0) })
-          : hearing.slowedMs
-            ? t("listen.slowed", { name: agent.name, duration: duration(hearing.slowedMs) })
-            : null;
-  return (
-    <div className="mb-1 flex flex-col gap-1 border-b border-line pb-2.5">
-      <label className="flex min-w-0 cursor-pointer items-start gap-3">
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="text-small font-medium">{t("listen.title")}</span>
-          <span className="text-caption text-ink2">{t(on ? "listen.on" : "listen.off", { name: agent.name })}</span>
-        </span>
-        <input
-          type="checkbox"
-          className="mt-0.5 size-4 shrink-0 accent-[var(--accent-btn)]"
-          checked={on}
-          disabled={saving}
-          onChange={async (e) => {
-            const next = e.target.checked;
-            setOn(next);
-            setSaving(true);
-            setFailure(null);
-            try {
-              await api.setListen(agent.id, conversation.chat.id, next);
-            } catch (error) {
-              setOn(!next);
-              setFailure(errorText(t, error));
-            } finally {
-              setSaving(false);
-            }
-          }}
-        />
-      </label>
-      {on && settings ? (
-        <HearingRows
-          agent={agent}
-          chatId={conversation.chat.id}
-          hearing={settings}
-          saving={saving}
-          onSave={async (save) => {
-            setSaving(true);
-            setFailure(null);
-            try {
-              setHearing(await save());
-              return true;
-            } catch (error) {
-              setFailure(errorText(t, error));
-              return false;
-            } finally {
-              setSaving(false);
-            }
-          }}
-        />
-      ) : null}
-      {on && settings && !pace ? (
-        <p className="flex items-start gap-1.5 pr-7 text-caption text-ink2">
-          <span className="flex h-[1lh] shrink-0 items-center">
-            <StatusDot state={settings.live.length > 0 ? "idle" : "offline"} />
-          </span>
-          {settings.live.length > 0
-            ? t("listen.live", { names: settings.live.join(t("listen.namesJoin")) })
-            : t("listen.overhearing")}
-        </p>
-      ) : null}
-      {pace ? (
-        <p className="pr-7 text-caption text-ink2">
-          {pace}
-          {hearing && hearing.pace !== "auto" ? (
-            <>
-              {" "}
-              <button
-                type="button"
-                className="font-medium text-accent hover:underline disabled:opacity-45"
-                disabled={saving}
-                onClick={async () => {
-                  setSaving(true);
-                  setFailure(null);
-                  try {
-                    setHearing(await api.resetHearing(agent.id, conversation.chat.id));
-                  } catch (error) {
-                    setFailure(errorText(t, error));
-                  } finally {
-                    setSaving(false);
-                  }
-                }}
-              >
-                {t("listen.reset")}
-              </button>
-            </>
-          ) : null}
-        </p>
-      ) : null}
-      {failure ? <p className="text-caption text-red">{failure}</p> : null}
-    </div>
-  );
-}
-
-/**
- * Under "hear every message" (docs/spec.md 4.2): how fast it keeps up with a conversation, the owner's
- * one knob on what that costs, and the names the group calls it by.
- */
-function HearingRows({
-  agent,
-  chatId,
-  hearing,
-  saving,
-  onSave,
-}: {
-  agent: AgentView;
-  chatId: string;
-  hearing: HearingSettings;
-  saving: boolean;
-  onSave: (save: () => Promise<Hearing>) => Promise<boolean>;
-}) {
-  const { t } = useI18n();
-  const [adding, setAdding] = useState<string | null>(null);
-  const tier = hearing.tier ?? hearing.defaultTier;
-  const tiers: HearTier[] = ["save", "balanced", "fast"];
-  const add = async () => {
-    const name = adding?.trim();
-    if (!name) return setAdding(null);
-    if (await onSave(() => api.alias(agent.id, chatId, name, true))) setAdding(null);
-  };
-  return (
-    <div className="mt-1 mb-0.5 flex flex-col gap-2">
-      <div className="flex min-w-0 flex-wrap items-start gap-x-3 gap-y-1.5">
-        <span className="flex min-w-0 flex-1 basis-56 flex-col gap-0.5">
-          <span className="text-small font-medium">{t("listen.tier.title")}</span>
-          <span className="text-caption text-ink2">
-            {t(`listen.tier.${tier}Text`)}
-            {hearing.tier === null
-              ? ` ${t(hearing.defaultTier === "fast" ? "listen.tier.smallDefault" : "listen.tier.bigDefault")}`
-              : ""}
-          </span>
-        </span>
-        <Segmented
-          label={t("listen.tier.title")}
-          value={tier}
-          options={tiers.map((value) => ({ value, label: t(`listen.tier.${value}`) }))}
-          onChange={(value) => {
-            if (saving || value === tier) return;
-            // The tier the group's size gives it is kept as "follow the size", so it moves with the group.
-            void onSave(() => api.setHearTier(agent.id, chatId, value === hearing.defaultTier ? null : value));
-          }}
-        />
-      </div>
-      <div className="flex min-w-0 flex-col gap-1">
-        <span className="text-small font-medium">{t("listen.names.title")}</span>
-        <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-          <span className="max-w-full truncate rounded-full bg-bg3 px-2 py-0.5 text-caption text-ink2">
-            {agent.name}
-          </span>
-          {hearing.aliases.map((alias) => (
-            <span
-              key={alias}
-              className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-full border border-line2 py-0.5 pr-1 pl-2 text-caption"
-            >
-              <span className="truncate">{alias}</span>
-              <button
-                type="button"
-                aria-label={t("listen.names.remove", { name: alias })}
-                disabled={saving}
-                className="grid size-4 shrink-0 place-items-center rounded-full text-ink3 hover:bg-bg3 hover:text-ink disabled:opacity-45"
-                onClick={() => void onSave(() => api.alias(agent.id, chatId, alias, false))}
-              >
-                ×
-              </button>
-            </span>
-          ))}
-          {adding === null ? (
-            hearing.aliases.length < 8 ? (
-              <button
-                type="button"
-                disabled={saving}
-                className="text-caption font-medium text-accent hover:underline disabled:opacity-45"
-                onClick={() => setAdding("")}
-              >
-                {t("listen.names.add")}
-              </button>
-            ) : null
-          ) : (
-            <form
-              className="flex min-w-0 flex-wrap items-center gap-1.5"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void add();
-              }}
-            >
-              <Input
-                autoFocus
-                aria-label={t("listen.names.new")}
-                placeholder={t("listen.names.new")}
-                maxLength={16}
-                value={adding}
-                className="h-7 w-36 text-small"
-                onChange={(e) => setAdding(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") setAdding(null);
-                }}
-              />
-              <Button small variant="primary" type="submit" disabled={saving || !adding.trim()}>
-                {t("listen.names.add")}
-              </Button>
-              <Button small variant="ghost" onClick={() => setAdding(null)}>
-                {t("listen.names.cancel")}
-              </Button>
-            </form>
-          )}
-        </span>
-        <span className="text-caption text-ink2">{t("listen.names.caption")}</span>
-      </div>
-    </div>
-  );
-}
-
 /** An open conversation, read top-down as it was said; earlier messages on request. */
 function ConversationMessages({
   agent,
@@ -2635,7 +2479,6 @@ function ConversationMessages({
   };
   return (
     <div className={`flex flex-col pr-4 pb-3 ${thread ? "pl-8" : "pl-12"}`}>
-      {conversation.listen !== null ? <ListenSwitch agent={agent} conversation={conversation} /> : null}
       {earlier > 0 && cursor !== null ? (
         <button
           type="button"
