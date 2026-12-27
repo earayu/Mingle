@@ -147,25 +147,27 @@ describe("live replies", () => {
     expect((await admin("PUT", path, { on: "false" })).status).toBe(400);
     expect((await admin("PUT", path, { on: false })).status).toBe(200);
     expect(mingle.store.chat(group.id)?.groupProgress).toBe(false);
+    // The scripted harness answers new turns, not messages steered into a still-running CLI reply.
+    const idle = () => mingle.store.agent(agentId)?.status === "idle";
     const msg = channel.receive({ text: "answer this" });
-    await until(() => channel.sent.length === 1);
+    await until(() => channel.sent.length === 1 && idle());
     expect(channel.sent[0]).toMatchObject({ replyTo: msg.platformId, text: "Done." });
     expect(channel.reactions).toContain(`${msg.platformId}:done`);
     const child = channel.receive({
       text: "answer this",
       chat: { kind: "thread", platformId: "-100:x", parent: chat },
     });
-    await until(() => channel.sent.length === 2);
+    await until(() => channel.sent.length === 2 && idle());
     expect(channel.sent[1]?.replyTo).toBe(child.platformId);
     const quiet = channel.receive({ text: "no response" });
     const id = await until(() => mingle.store.messageByPlatformId(group.id, quiet.platformId)?.id);
-    await until(() => mingle.store.message(id)?.state === "unanswered");
+    await until(() => mingle.store.message(id)?.state === "unanswered" && idle());
     expect((await admin("POST", `${root}/messages/retry`, { ids: [id] })).json).toMatchObject({ retried: [id] });
-    await until(() => mingle.store.message(id)?.state === "unanswered");
+    await until(() => mingle.store.message(id)?.state === "unanswered" && idle());
     expect(channel.sent).toHaveLength(2);
     expect(channel.lives).toHaveLength(0);
     channel.receive({ text: "answer this", chat: { kind: "dm", platformId: "dm" } });
-    await until(() => channel.lives[0]?.final);
+    await until(() => channel.lives[0]?.final && idle());
     const dm = mingle.store.agentChats(agentId).find((c) => c.kind === "dm");
     expect((await admin("PUT", `${root}/chats/${dm?.id}/group-progress`, { on: false })).status).toBe(404);
     await admin("PUT", path, { on: true });
