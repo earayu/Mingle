@@ -291,6 +291,7 @@ export class LiveReplies {
     platform: Platform;
     chat: ChatRef;
     platformMessageId: string;
+    groupProgress?: boolean;
     senderId: string;
     connection: ChannelConnection;
   }): void {
@@ -314,7 +315,8 @@ export class LiveReplies {
       inFlight: undefined,
       closed: false,
     };
-    if (connection.startLive) {
+    // Keep reactions and failure delivery, but never create a message we would need to withdraw.
+    if (connection.startLive && (chat.kind === "dm" || input.groupProgress !== false)) {
       entry.live = connection
         .startLive(chat, {
           replyTo: input.platformMessageId,

@@ -654,6 +654,9 @@ const en = {
   "listen.reset": "Back to default",
   "listen.hours": "{count} h",
   "listen.days": "{count} d",
+  "group.progress": "Show progress messages",
+  "group.progressHint":
+    "Turn off to send answers without a temporary message in this group and its threads. Reactions and error notices still appear.",
   "listen.tier.title": "Keeping up in a conversation",
   "listen.tier.save": "Save",
   "listen.tier.balanced": "Balanced",
@@ -1570,6 +1573,8 @@ const zh: Record<MessageKey, string> = {
   "listen.reset": "恢复默认",
   "listen.hours": "{count} 小时",
   "listen.days": "{count} 天",
+  "group.progress": "显示处理进度",
+  "group.progressHint": "关闭后，本群和群内话题只发答复，不发临时进度消息。表情回执和错误提示仍会显示。",
   "listen.tier.title": "在聊时回得多快",
   "listen.tier.save": "省",
   "listen.tier.balanced": "均衡",
