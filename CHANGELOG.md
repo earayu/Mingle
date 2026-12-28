@@ -3,6 +3,10 @@
 Each version's section is its release notes, and what the update window shows.
 Releases are cut as described in [docs/releasing.md](docs/releasing.md).
 
+## Unreleased
+
+- In the activity, a reply sent in the same instant as the message it answers (such as "Let me check with my owner first") no longer shows above that message.
+
 ## 0.4.29
 
 - Every chat app and brain now shows its real, full-color mark, in the console and on mingle.build, light and dark: Feishu, WeCom, QQ and Slack in their official colors, DingTalk's current wing, Telegram and iMessage as their app icons, and the official marks of Claude Code, OpenCode, DeepSeek, Qwen Code, CodeBuddy, Qoder and Factory Droid. All marks ship inside Mingle; nothing is fetched.
