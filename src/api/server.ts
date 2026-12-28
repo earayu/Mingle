@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import QRCode from "qrcode";
 import type { CredentialField, OnboardingMethod, PermissionId, Platform, Trust } from "../channels/channel.ts";
 import { CHECK_MIN_INTERVAL_MS, checkCommand, checkUntil } from "../core/check.ts";
@@ -47,6 +47,25 @@ const LINE_WRITES: readonly (readonly [string, RegExp])[] = [
   ["POST", /^\/v1\/agent\/tasks\/progress$/],
   // Only to close its own task, when someone says to stop (checked in the route).
   ["PATCH", /^\/v1\/agent\/tasks\/[^/]+$/],
+];
+
+/**
+ * What an agent may change about itself through `/v1/agent/me/*` (docs/spec.md 5.3 "自身设置"), as
+ * paths under `/v1/admin/agents/<its id>`: its picture and name, the settings of its own groups,
+ * who may reach it, and its messages that need handling. Its brain, environment variables,
+ * connections and life (pause, reset, delete) stay with the owner's admin token.
+ */
+const SELF_ROUTES: readonly (readonly [string, RegExp])[] = [
+  ["GET", /^$/],
+  ["PATCH", /^$/],
+  ["PUT", /^\/avatar$/],
+  ["DELETE", /^\/avatar$/],
+  ["GET", /^\/(groups|access|needs)$/],
+  ["GET", /^\/chats\/[^/]+$/],
+  ["PUT", /^\/chats\/[^/]+\/(listen|stand-in|group-progress|hearing|bot-turn-limit)$/],
+  ["DELETE", /^\/chats\/[^/]+\/hearing$/],
+  ["POST", /^\/(contacts|chats)\/[^/]+\/access$/],
+  ["POST", /^\/messages\/(retry|ignore)$/],
 ];
 
 /**
@@ -289,7 +308,17 @@ export function createApi(mingle: Mingle): Hono<Env> {
     // A group that hears everything (or a thread of one): how often it reaches the agent.
     const group = chat.parentId ? store.chat(chat.parentId) : chat;
     const hearing = chat.kind !== "dm" && group?.listen ? mingle.hearingView(group) : null;
-    return c.json({ id: chat.id, platform: connection?.platform, kind: chat.kind, name: chat.name, members, hearing });
+    // What the owner set for this group, so the agent can say what it is when asked (docs/spec.md 5.3).
+    const settings = chatSettings(agent.id, chat.id).group;
+    return c.json({
+      id: chat.id,
+      platform: connection?.platform,
+      kind: chat.kind,
+      name: chat.name,
+      members,
+      hearing,
+      settings,
+    });
   });
 
   /**
@@ -656,6 +685,50 @@ export function createApi(mingle: Mingle): Hono<Env> {
     return c.json({ ok: true });
   });
 
+  /**
+   * The agent's own settings (docs/spec.md 5.3 "自身设置"): the owner's route for that agent, for
+   * the paths in SELF_ROUTES only. Over HTTP, so an agent on an SSH host can change them too.
+   */
+  const forwardSelf = async (c: Context<Env>, rest: string) => {
+    const method = c.req.method;
+    if (!SELF_ROUTES.some(([m, path]) => m === method && path.test(rest))) {
+      throw new MingleError(
+        "owner_only",
+        'only your owner can change this, with the Mingle app or "mingle" in their terminal',
+        403,
+      );
+    }
+    const headers = new Headers({ authorization: `Bearer ${mingle.adminToken}` });
+    const type = c.req.header("content-type");
+    if (type) headers.set("content-type", type);
+    let body: ArrayBuffer | undefined;
+    if (method !== "GET") {
+      if (Number(c.req.header("content-length") ?? 0) > AVATAR_MAX_BYTES + 1024) {
+        throw new MingleError("avatar_too_large", "use an image under 2 MB", 413);
+      }
+      body = await c.req.arrayBuffer();
+      // Its own name only: the brain is the owner's to choose.
+      if (method === "PATCH") {
+        const patch = objectBody(JSON.parse(Buffer.from(body).toString("utf8") || "null"));
+        if (Object.keys(patch).some((key) => key !== "name") || typeof patch.name !== "string")
+          throw new MingleError("owner_only", 'you can change only your own name here: send { "name": "..." }', 403);
+      }
+    }
+    const search = new URL(c.req.url).search;
+    const agentId = encodeURIComponent(c.get("agent").id);
+    return app.fetch(
+      new Request(`http://127.0.0.1/v1/admin/agents/${agentId}${rest}${search}`, {
+        method,
+        headers,
+        ...(body?.byteLength ? { body } : {}),
+      }),
+    );
+  };
+  app.all("/v1/agent/me", (c) => forwardSelf(c, ""));
+  app.all("/v1/agent/me/*", (c) => forwardSelf(c, c.req.path.slice("/v1/agent/me".length)));
+  // The agent's picture, as `mingle avatar` sends it: the raw image bytes.
+  app.on(["PUT", "DELETE"], "/v1/agent/avatar", (c) => forwardSelf(c, "/avatar"));
+
   // ------------------------------------------------------------------ admin
 
   app.use("/v1/admin/*", async (c, next) => {
@@ -687,6 +760,13 @@ export function createApi(mingle: Mingle): Hono<Env> {
   app.post("/v1/admin/ssh/hosts", async (c) => c.json(await mingle.remotes.add(await c.req.json()), 201));
   app.post("/v1/admin/ssh/installations", async (c) => c.json(mingle.remotes.install(await c.req.json()), 202));
   app.get("/v1/admin/ssh/installations/:id", (c) => c.json(mingle.remotes.installation(c.req.param("id"))));
+  /** Forget a host; the Mingle running there keeps running until stopped on that host. */
+  app.delete("/v1/admin/ssh/hosts/:id", (c) => {
+    mingle.remotes.remove(c.req.param("id"));
+    return c.json({ ok: true });
+  });
+  /** Drop the SSH control connection and open a fresh one now. */
+  app.post("/v1/admin/ssh/hosts/:id/reconnect", async (c) => c.json(await mingle.remotes.reconnect(c.req.param("id"))));
 
   /**
    * The private chat (docs/spec.md 6.9): what the agent said there that the owner has not seen. While
@@ -1126,6 +1206,63 @@ export function createApi(mingle: Mingle): Hono<Env> {
           };
         }),
     );
+  });
+
+  /**
+   * Everything the owner can set on one chat (docs/spec.md 4.2, 4.7), for `mingle chat info`. A
+   * thread answers for its group. Null for a setting this chat app cannot have.
+   */
+  const chatSettings = (agentId: string, chatId: string) => {
+    const chat = store.agentChat(agentId, chatId);
+    if (!chat) throw notFound("chat", chatId);
+    const group = chat.parentId ? (store.chat(chat.parentId) ?? chat) : chat;
+    if (group.kind === "dm") return { chat: chat.id, kind: chat.kind, name: chat.name, group: null };
+    const platform = store.connection(group.connectionId)?.platform;
+    const settable = Boolean(platform && mingle.hasChannel(platform) && mingle.channel(platform).groupMessages);
+    return {
+      chat: chat.id,
+      kind: chat.kind,
+      name: chat.name,
+      group: {
+        id: group.id,
+        access: group.access,
+        listen: settable ? group.listen : null,
+        hearing: settable && group.listen ? mingle.hearingView(group) : null,
+        standIn: settable ? group.standIn : null,
+        groupProgress: mingle.liveConnection(group.connectionId)?.startLive ? group.groupProgress : null,
+        botTurnLimit: group.botTurnLimit,
+        aliases: group.aliases,
+      },
+    };
+  };
+
+  app.get("/v1/admin/agents/:id/chats/:chatId", (c) =>
+    c.json(chatSettings(mingle.agent(c.req.param("id")).id, c.req.param("chatId"))),
+  );
+
+  /**
+   * What needs the owner (DESIGN.md "需要你处理"): messages the agent failed, did not answer or is
+   * waiting to retry, and the people and groups waiting to be let in.
+   */
+  app.get("/v1/admin/agents/:id/needs", (c) => {
+    const agent = mingle.agent(c.req.param("id"));
+    const messages = store.retryable(agent.id).map((m) => {
+      const chat = store.chat(m.chatId);
+      const contact = m.senderId && chat ? store.contactByPlatformId(chat.connectionId, m.senderId) : undefined;
+      return {
+        id: m.id,
+        state: m.state,
+        chat: chat
+          ? { id: chat.id, kind: chat.kind, name: chat.name, platform: store.connection(chat.connectionId)?.platform }
+          : null,
+        sender: contactName(contact) ?? (m.senderName && m.senderName !== m.senderId ? m.senderName : null),
+        contactId: contact?.id ?? null,
+        preview: [...m.body.replace(/\s+/g, " ").trim()].slice(0, 160).join(""),
+        retryAt: m.state === "waiting" ? (m.retryAt ?? null) : null,
+        createdAt: m.createdAt,
+      };
+    });
+    return c.json({ messages, requests: accessRequests(agent.id) });
   });
 
   /**
