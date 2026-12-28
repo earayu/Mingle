@@ -1649,7 +1649,7 @@ export class Store {
     );
     const pendingStmt = this.stmt(
       `SELECT * FROM messages WHERE chat_id = ? AND direction = 'in' AND created_at < ?
-       AND state IN ('unanswered', 'failed', 'waiting', 'held')`,
+       AND state IN ('unanswered', 'failed', 'waiting', 'held') ORDER BY created_at, rowid`,
     );
     const countStmt = this.stmt("SELECT count(*) AS n FROM messages WHERE chat_id = ? AND created_at < ?");
     const chats = new Map<string, Chat>();
@@ -1666,7 +1666,9 @@ export class Store {
       const latest = (latestStmt.all(chat.id, before, opts.messages) as Row[]).map(toMessage);
       const oldest = latest.at(-1);
       const pending = oldest ? (pendingStmt.all(chat.id, oldest.createdAt) as Row[]).map(toMessage) : [];
-      const shown = [...latest, ...pending].sort((a, b) => a.createdAt - b.createdAt);
+      // Oldest first, in insertion order: a reply written in the same millisecond as the message it
+      // answers must still come after it. Pending messages are all older than the oldest one shown.
+      const shown = [...pending, ...latest.toReversed()];
       const total = Number((countStmt.get(chat.id, before) as Row).n);
       return {
         chat,
