@@ -71,6 +71,8 @@ numbers (monthly actives, daily actives, systems, versions, desktop vs CLI):
 CLOUDFLARE_ACCOUNT_ID=... CLOUDFLARE_API_TOKEN=... node scripts/telemetry.ts --days 30
 ```
 
-The token needs *Account | Account Analytics | Read*. Analytics Engine must be
-enabled on the Cloudflare account once (dashboard → Workers & Pages → Analytics
-Engine) before the first deploy that binds `mingle_pings`.
+The token needs *Account | Account Analytics | Read*. The dataset is created by
+the first write; nothing needs creating by hand. Not yet verified on the live
+account: if the first deploy that binds `mingle_pings` fails asking to enable
+Analytics Engine, enable it once in the dashboard (Workers & Pages → Analytics
+Engine) and rerun `website.yml`.
