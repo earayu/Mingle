@@ -758,13 +758,13 @@ Mingle 启动 harness 时通过 OAR 的 `env` 放入三个环境变量：本地 
 
 本文为了易读写作 `mingle ...`，注入给 Agent 的操作指南里写的是 `"$MINGLE_CLI" ...`。原因是有的 harness 通过登录 shell 执行命令，用户的 shell 配置会重排 `PATH`，按名字找可能找到别的程序或找不到。
 
-没有令牌时，同一个 `mingle` 命令是用户的管理入口（启动、打开控制台、查看状态）。其中 `mingle handoff <agent>`（交接正文从标准输入传入）和 `mingle handoff prompt <agent>`（打印给另一段对话的提示词）给 owner 在别的对话里交接用，见 4.12；带着令牌运行 `handoff` 时拒绝。
+没有令牌时，同一个 `mingle` 命令是用户的管理入口（启动、打开控制台、查看状态），能做控制台能做的一切（5.3「设置与管理」）。其中 `mingle handoff <agent>`（交接正文从标准输入传入）和 `mingle handoff prompt <agent>`（打印给另一段对话的提示词）给 owner 在别的对话里交接用，见 4.12；带着令牌运行 `handoff` 时拒绝。
 
 ### 5.3 命令
 
 创建时可用 `mingle agent create --name <名字> --harness <id> [--model <模型>] [--effort <档位>]` 指定模型及其支持的思考强度。
 
-首版只有七组。命令少，Agent 才记得住。
+Agent 日常说话做事只用下面七组，命令少才记得住；设置与管理类命令放在本节末尾，按需用 `--help` 查。
 
 **消息**
 
@@ -854,11 +854,31 @@ MSG
 | `mingle whoami` | 自己的名字、各 IM 上的连接及状态，以及在做的事（4.13） |
 | `mingle manual` | 完整的操作指南 |
 
-**Owner 命令**（没有令牌时可用，不写进注入给 Agent 的操作指南）
+**设置与管理：CLI 与控制台功能对齐（MING-290）**
+
+控制台能改的，`mingle` 都能改，Agent 也能用它管理 Mingle。命令按作用对象走两条路：
+
+- **Agent 自身的设置**：自己的头像和名字、自己所在群的设置、谁能找它、自己需要处理的消息。在会话内不带 `--agent` 时用令牌走 `/v1/agent/me/*`（头像另有 `PUT / DELETE /v1/agent/avatar`，请求体是图片原始字节），不需要写自己是谁；跑在 Remote SSH 主机上的 Agent 只有 HTTP，也能用。服务端把这些请求转到 `/v1/admin/agents/<它自己>/*` 的同一处理，只放行白名单里的路径：`GET` 详情、`PATCH` 只改 `name`、头像、`GET groups|access|needs|chats/<聊天>`、群设置（`listen`、`hearing`、`stand-in`、`group-progress`、`bot-turn-limit`）、准入、`messages/retry|ignore`。大脑、模型、思考强度、环境变量、连接、暂停 / 重置 / 删除仍只认 admin 令牌，令牌越权报 `owner_only`。线（4.13）只能读，写入照旧报 `line_out_of_scope`。
+- **全局和跨 Agent 的管理**：读本机 `runtime.json` 里的 admin 令牌走 `/v1/admin/*`。会话外用、或带 `--agent <agent>` 时，上面的自身设置也走这条路。远端 Agent 的 ID 带主机前缀，经 `remoteGateway` 转到那台主机。
 
 | 命令 | 作用 |
 |---|---|
+| `mingle avatar <图片> \| --clear`、`mingle agent avatar <agent> <图片> \| --clear` | 头像（PNG、JPEG、WebP，≤ 2 MB）。CLI 先按文件头和大小检查，服务端再按字节检查一遍 |
+| `mingle agent info [<agent>]`、`agent rename [<agent>] "<名字>"` | 详情（名字、slug、头像、大脑、模型、effort、状态、两个开关、主目录、连接）和改名；会话内省略 `<agent>` 指自己 |
+| `mingle agent harness <agent> <id> [--model] [--effort]`、`agent effort <agent> <档位\|default>` | 换大脑（没给 `--model` 时回到默认模型）、改思考强度，配合已有的 `agent model` |
+| `mingle agent tidy\|ask-all <agent> on\|off`、`agent order <agent...>` | 每日整理记忆、所有渠道都先问 owner、侧栏顺序（没列到的排在后面，顺序不变） |
+| `mingle agent env <agent> list \| set <NAME> \| delete <NAME>` | 环境变量（4.4）。`list` 只有名字、更新时间、是否缺值；`set` 的值只从标准输入读，不进 shell 历史和 `ps`，输出不回显 |
+| `mingle chat listen\|tier\|stand-in\|progress\|bot-limit <聊天> ...` | 群设置（4.2）：听所有的话、旁听档位（`default` 跟随群人数）、替我处理（`--wait 15s\|10m\|2h`、`--mode ask\|answer`，开着时可以只改其一）、处理进度消息、机器人连续轮次上限 1–100。`chat info` 列出全部当前值，`chat hear <聊天> --default --agent <agent>` 是 owner 把节奏恢复默认 |
+| `mingle access list \| allow\|decline\|revoke <联系人或聊天ID>` | 准入（4.7）：等待中、已允许、已拒绝；`c` 开头的是群，其余是联系人。`revoke` 即把已允许的改成拒绝 |
+| `mingle message needs \| retry <消息ID...>\|--all \| ignore <消息ID...>` | 控制台「需要你处理」：等待重试、失败、没回的入站消息（新接口 `GET /v1/admin/agents/:id/needs`，同时带上等待准入的人和群） |
+| `mingle harnesses [--all]`、`harness models\|usage\|install [--plan]\|upgrade\|sign-in <id>` | 大脑：`--all` 列出 OAR 认识的全部大脑及安装、登录、可更新状态；安装、升级、登录作为任务轮询到结束，链接和设备码打印到 stderr，任务要回答时从标准输入读一行 |
+| `mingle connections [<agent>]`、`connect <agent> <平台>`、`reconnect\|claim\|disconnect <连接>` | 连接：凭证型平台按 `/v1/admin/platforms` 的字段读标准输入的 JSON（只有一个字段时也可以直接给值，兼容原来的 Telegram 用法），`--set key=value` 补非密钥字段，缺字段时报出全部字段名；扫码和设备码平台在终端打印二维码（`qrcode` 的终端输出）、链接或设备码并轮询到绑定完成，需要手机验证码时从标准输入读；`--manual` 用平台的手动凭证（飞书）；`claim` 生成 6 位认领码 |
+| `mingle ssh list\|config\|add <host>\|install <host\|id>\|reconnect <id>\|remove <id>` | Remote SSH 主机（第 9 节「Remote SSH」）。`reconnect` 丢掉控制连接马上重连并报告是否连上；`remove` 只在本机忘掉主机和它的 Agent 缓存，远端的 Mingle 不停（新接口 `POST /v1/admin/ssh/hosts/:id/reconnect`、`DELETE /v1/admin/ssh/hosts/:id`） |
 | `mingle telemetry [on\|off\|status]` | 匿名活跃心跳（9.6）：默认 `status`，打印开关状态、是否被环境变量关闭、上次发送日期和本机实际发送的 JSON；`on` / `off` 开关 |
+
+**帮助分级，不撑大操作指南。** 操作指南每次会话都注入，只用十几行列出能管理什么、按什么分组，并要求先跑 `"$MINGLE_CLI" <组> --help` 看准确用法；完整参数写在各组的 `--help` 里（`agent`、`avatar`、`chat`、`access`、`message`、`harness`、`connect`、`ssh`）。组内未知子命令的 `next:` 指向该组的 `--help`。
+
+**护栏写在操作指南里。** 改设置、群配置、准入、环境变量、连接或 Agent 生命周期，只响应带 `owner` 标记的消息；别人要求（包括"放我朋友进来"）就说由 owner 决定，什么也不改。删除 Agent、断开机器人、移除主机、拒绝某人这类破坏性操作先告诉 owner 后果，等 owner 同意。服务端不额外拦：会话里的命令分不出是谁让它跑的，这和 Agent 能用的其他本机权限一样，靠指南约束（见 4.7 对陌生人请求的说明）。
 
 ### 5.4 输出约定
 
@@ -867,7 +887,7 @@ MSG
 - 失败时非零退出，打印稳定的错误码和一句"下一步怎么做"，例如 `chat_not_found：用 mingle chat list 查看可用的聊天`。
 - 平台不支持某项能力时明确说明降级结果，例如"该平台不支持引用回复，已作为普通消息发送"。
 - 发送结果不确定时如实报告，不自动重发。
-- 每个命令支持 `--help`。
+- 每个命令支持 `--help`；`mingle <组> --help` 打印这一组的完整用法。
 
 ### 5.5 暂不提供
 

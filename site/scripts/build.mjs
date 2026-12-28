@@ -1344,10 +1344,11 @@ Build from source (Node.js 24, pnpm): \`git clone ${REPO}.git && cd Mingle && pn
 - \`mingle status\`: agents and their connections
 - \`mingle harnesses\`: harnesses installed on this computer
 - \`mingle agent create --name <n> --harness <id> [--model <m>] [--role <text> | --role-file <path>]\`
-- \`mingle connect <agent> telegram\`: bot token on standard input
+- \`mingle connect <agent> <platform>\`: keys as JSON on standard input (a Telegram bot token alone also works), or a QR code / device code shown in the terminal
+- \`mingle agent ...\`, \`mingle harness ...\`, \`mingle connections|reconnect|claim\`, \`mingle ssh ...\`: everything the console sets (brain, effort, environment variables, picture, group settings, access, retries, brains, chat apps, Remote SSH hosts); \`mingle <group> --help\` for exact usage
 - \`mingle handoff <agent>\`: hand the agent what another conversation knows, on standard input
 - \`mingle log\`: the end of Mingle's log, even when it is not running
-- Inside a session, agents use \`mingle message reply|send|read|search\`, \`mingle chat list|info\`, \`mingle contact list|info|name|link|note\`, \`mingle file get\`, \`mingle task create|list|update\`, \`mingle reminder set|list|snooze|cancel\` (\`set --every 5m --check <command>\` to wait for a change), and \`mingle manual\` for their full guide.
+- Inside a session, agents use \`mingle message reply|send|read|search\`, \`mingle chat list|info\`, \`mingle contact list|info|name|link|note\`, \`mingle file get\`, \`mingle task create|list|update\`, \`mingle reminder set|list|snooze|cancel\` (\`set --every 5m --check <command>\` to wait for a change), and \`mingle manual\` for their full guide. They can also change their own picture, name, group settings and access (\`mingle avatar\`, \`mingle agent info|rename\`, \`mingle chat listen|tier|stand-in|progress|bot-limit\`, \`mingle access\`, \`mingle message needs|retry|ignore\`) when the owner asks.
 - Add \`--json\` for machine-readable output.
 
 ## Integration guides
@@ -1492,6 +1493,7 @@ ${channelGuides}
 - \`mingle harnesses\`: list coding agent harnesses detected on this computer
 - \`mingle agent create --name <n> --harness <id> [--model <m>] [--role <text> | --role-file <path>]\`: create a new local agent
 - \`mingle connect <agent> <platform>\`: connect a channel (for token channels such as \`telegram\`, pass token on stdin)
+- \`mingle agent info|rename|avatar|harness|model|effort|tidy|ask-all|order|env\`, \`mingle chat listen|tier|stand-in|progress|bot-limit\`, \`mingle access list|allow|decline|revoke\`, \`mingle message needs|retry|ignore\`, \`mingle harnesses --all\`, \`mingle harness models|usage|install|upgrade|sign-in\`, \`mingle connections|reconnect|claim\`, \`mingle ssh list|config|add|install|reconnect|remove\`: the CLI covers everything the console sets; settings of one agent take \`--agent <agent>\` outside its session, and \`mingle <group> --help\` prints exact usage
 - \`mingle handoff <agent>\`: import context from another conversation via stdin
 - \`mingle log\`: inspect recent lines from \`~/.mingle/logs/mingle.log\`
 - **In-session agent commands**: \`mingle message reply|send|read|search\`, \`mingle chat list|info\`, \`mingle contact list|info|name|link|note\`, \`mingle file get\`, \`mingle task create|list|update\`, \`mingle reminder set|list|snooze|cancel\` (supports \`--every 5m --check <command>\` to run a local shell check and wake the agent only when output changes), \`mingle manual\`
