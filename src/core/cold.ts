@@ -103,14 +103,18 @@ export function describeAction(tool: string, input?: string): string {
   return detail ? `${tool}: ${detail}` : tool;
 }
 
-/** What a tool call was used on, in one line: the telling field of its input, cut to a length. */
-export function actionDetail(input?: string): string {
-  let detail = input?.trim() ?? "";
+/**
+ * What a tool call was used on, in one line: the telling field of its input, cut to a length.
+ * `clean` takes things out of the text both as it came and once read out of its JSON (where quotes
+ * and line breaks are escaped), and before it is cut, so nothing it removes survives in part.
+ */
+export function actionDetail(input?: string, clean: (text: string) => string = (text) => text): string {
+  let detail = clean(input?.trim() ?? "");
   if (detail.startsWith("{")) {
     try {
       const value = JSON.parse(detail) as Record<string, unknown>;
       const key = INPUT_KEYS.find((k) => typeof value[k] === "string" && value[k]);
-      detail = key ? String(value[key]) : "";
+      detail = key ? clean(String(value[key])) : "";
     } catch {
       // Not JSON after all: keep the text.
     }

@@ -388,7 +388,7 @@ export class Lines {
       onAction: (tool: string, input?: string) => {
         if (gen !== line.generation) return;
         line.live = undefined;
-        const action = { at: Date.now(), tool, detail: actionDetail(redact(input ?? "", secrets)) };
+        const action = { at: Date.now(), tool, detail: actionDetail(input, (text) => redact(text, secrets)) };
         if (this.deps.onAction) this.deps.onAction(task.id, action);
         else this.deps.store.addTaskAction(task.id, action);
       },

@@ -14,6 +14,8 @@ afterEach(async () => {
   current = undefined;
 });
 
+/** A secret with a quote and a backslash in it: JSON escapes both. */
+const QUOTED_SECRET = 'pa"ss\\word42';
 const env = (t: ScriptedTurn) => t.options.env as Record<string, string>;
 const isLine = (t: ScriptedTurn) => /[\\/]lines[\\/]/.test(String(t.options.cwd));
 const fromOf = (input: string) => input.match(/\[task=t\w+ from=(m\w+)/)?.[1] as string;
@@ -48,7 +50,7 @@ describe("task steps", () => {
       dir: () => join(current?.home as string, "lines-unit"),
       manual: () => "",
       env: () => ({ MINGLE_TOKEN: "line-token-abcdef", MINGLE_API: "http://127.0.0.1:7000" }),
-      agentEnv: async () => ({ GITHUB_TOKEN: "ghp_supersecretvalue" }),
+      agentEnv: async () => ({ GITHUB_TOKEN: "ghp_supersecretvalue", DB_PASSWORD: QUOTED_SECRET }),
       note: () => {},
       unanswered: () => [],
       paused: () => false,
@@ -85,6 +87,10 @@ describe("task steps", () => {
     expect(first?.detail).toContain("http://127.0.0.1:7000/v1");
     // Steps say nothing about the task's state.
     expect(updatedAt()).toBe(before);
+
+    // A value with quotes or a line break in it is escaped in the JSON; it is still taken out.
+    events?.onAction?.("Bash", JSON.stringify({ command: `echo '${QUOTED_SECRET}'` }));
+    expect(mingle.store.taskActions(task.id).at(-1)?.detail).toBe("echo '••••'");
 
     // A long input is cut to one short line.
     events?.onAction?.("Read", JSON.stringify({ file_path: `/src/${"a".repeat(400)}.ts` }));
