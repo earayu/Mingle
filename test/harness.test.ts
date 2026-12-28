@@ -17,6 +17,7 @@ import { eventsOf, promptAndWait, usageOf } from "@botiverse/oar/observe";
 import { scriptedRuntime } from "@botiverse/oar/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { oarHarness, usageWindows } from "../src/harness/harness.ts";
+import { harnessIcon } from "../src/harness/icons.ts";
 
 const PROMPT = "Mingle test instructions";
 const ENV = { MINGLE_TEST: "present" };
@@ -111,7 +112,8 @@ describe("harness list", () => {
     // Devin takes the environment but not an appended prompt; Factory Droid takes both.
     expect(list.find((h) => h.id === "devin")?.noEnv).toBeUndefined();
     expect(list.find((h) => h.id === "factory")?.noEnv).toBeUndefined();
-    expect(list.find((h) => h.id === "factory")?.icon).toBeDefined();
+    // Mingle's own mark wins over OAR's.
+    expect(list.find((h) => h.id === "factory")?.icon).toEqual(harnessIcon("factory"));
   });
 
   /** CodeBuddy whose probe answers from `answers` in turn, found at a real file. */

@@ -10,7 +10,7 @@ site/scripts/harnesses.mjs     the harnesses on the Brains row, in the console's
 site/scripts/demo.mjs          the homepage demo's scenes (one agent in Feishu, WeChat, Telegram, Discord), en and zh; they play by themselves
 site/scripts/assets.mjs        converts site/img/*.png to WebP twins and renders 1200x630 Open Graph cards into site/img/og/
 site/scripts/build.mjs         renders site/dist from copy.mjs, integrations.mjs, topics.mjs and a release snapshot
-site/scripts/screenshots.mjs   seeds a throwaway Mingle and shoots the console into site/img, light and dark; refreshes site/icons from OAR
+site/scripts/screenshots.mjs   seeds a throwaway Mingle and shoots the console into site/img, light and dark; refreshes site/icons from src/harness/icons.ts
 site/scripts/review.mjs        screenshots the built site section by section, desktop and phone, into .site-review/page/
 site/scripts/demo-review.mjs   plays every demo scene in headless Chrome, tapping Send, into .site-review/demo/
 site/styles.css, site/main.js  the look (DESIGN.md's tokens) and the few behaviors (OS download, copy, motion, the phones, the demo player)
