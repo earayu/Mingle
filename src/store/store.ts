@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue, type StatementSync } from "node:sqlite";
 import type { ChatKind, Platform } from "../channels/channel.ts";
@@ -2100,6 +2101,44 @@ export class Store {
       .run(input.mode, input.url, input.hasAuth ? 1 : 0, input.bypass, input.passToHarness ? 1 : 0, now);
     return this.proxySettings();
   }
+
+  // --------------------------------------------------------------- telemetry
+
+  /**
+   * The anonymous usage ping's local state (docs/spec.md 9.6). The secret is created once, at
+   * random, the first time it is read; it never leaves this machine, only its monthly hash does.
+   */
+  telemetry(): TelemetryState {
+    let row = this.stmt("SELECT * FROM telemetry WHERE id = 1").get() as Row | undefined;
+    if (!row) {
+      this.db
+        .prepare(
+          "INSERT OR IGNORE INTO telemetry (id, secret, enabled, last_day, updated_at) VALUES (1, ?, 1, NULL, ?)",
+        )
+        .run(randomBytes(32).toString("hex"), this.now());
+      row = this.stmt("SELECT * FROM telemetry WHERE id = 1").get() as Row;
+    }
+    return { secret: String(row.secret), enabled: Number(row.enabled) === 1, lastDay: str(row.last_day) };
+  }
+
+  setTelemetryEnabled(enabled: boolean): TelemetryState {
+    this.telemetry();
+    this.stmt("UPDATE telemetry SET enabled = ?, updated_at = ? WHERE id = 1").run(enabled ? 1 : 0, this.now());
+    return this.telemetry();
+  }
+
+  /** Records the UTC day (YYYY-MM-DD) a ping was accepted, so that day sends no more. */
+  setTelemetryDay(day: string): void {
+    this.telemetry();
+    this.stmt("UPDATE telemetry SET last_day = ?, updated_at = ? WHERE id = 1").run(day, this.now());
+  }
+}
+
+/** See `Store.telemetry`. */
+export interface TelemetryState {
+  readonly secret: string;
+  readonly enabled: boolean;
+  readonly lastDay: string | null;
 }
 
 const str = (v: SQLInputValue | undefined): string | null => (v === null || v === undefined ? null : String(v));

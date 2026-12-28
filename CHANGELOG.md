@@ -9,6 +9,7 @@ Releases are cut as described in [docs/releasing.md](docs/releasing.md).
 - If the first reply on a newly chosen model fails because the old conversation doesn't suit it (for example another vendor's thinking blocks, or a smaller context window), the agent now starts a fresh conversation on the next message, carrying over its memory and recent chats, instead of failing on every message until the session is reset.
 - After switching an agent to another harness, its first message now carries its memory, recent chats and recent work, so it picks up where it left off.
 - Renaming an agent or replacing its role no longer cuts off a reply in progress: the change applies once the current turn ends.
+- Mingle now sends one anonymous usage ping a day so we can count how many people use it: the version, OS, CPU architecture, desktop or command line, and a random ID that changes every month. No names, paths, chats, keys or IP address. **Settings → About → Anonymous usage ping** shows exactly what is sent and turns it off; so do `mingle telemetry off`, `DO_NOT_TRACK=1` and `MINGLE_TELEMETRY=0`.
 
 ## 0.4.28
 

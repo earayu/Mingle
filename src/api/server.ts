@@ -1802,6 +1802,17 @@ export function createApi(mingle: Mingle): Hono<Env> {
     return c.json(await mingle.testProxy(body));
   });
 
+  /** The anonymous daily usage ping (docs/spec.md 9.6): the switch and exactly what it sends. */
+  app.get("/v1/admin/telemetry", (c) => c.json(mingle.telemetry.view()));
+
+  app.put("/v1/admin/telemetry", async (c) => {
+    const { enabled } = await c.req.json<{ enabled?: unknown }>().catch(() => ({ enabled: undefined }));
+    if (typeof enabled !== "boolean") {
+      throw new MingleError("telemetry_invalid", 'send { "enabled": true } or { "enabled": false }');
+    }
+    return c.json(mingle.telemetry.setEnabled(enabled));
+  });
+
   return app;
 }
 
