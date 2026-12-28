@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import type { Harness, HarnessSession, TurnEnd } from "../harness/harness.ts";
 import type { Agent, Store, Task } from "../store/store.ts";
-import { fullReason } from "./cold.ts";
+import { actionDetail, fullReason } from "./cold.ts";
 
 /**
  * Several things at once (docs/spec.md 4.13). An agent's main session talks with people; work that
@@ -47,6 +47,11 @@ export interface LineDeps {
    */
   readonly thread?: (task: Task) => string;
   readonly paused: (agentId: string) => boolean;
+  /**
+   * A step the line finished (a tool call), already in one line and with secrets taken out: kept
+   * with the task for the console (docs/spec.md 4.13 "任务详情"). Default: the store.
+   */
+  readonly onAction?: (taskId: string, action: { at: number; tool: string; detail: string }) => void;
   /** Progress inside a line's turn, for live replies opened on its follow-up messages. */
   readonly onActivity?: (taskId: string, kind: "thinking" | "tool", detail?: string) => void;
   /** A line finished, failed, or was stopped: settle any live replies still open for it. */
@@ -91,6 +96,8 @@ interface Line {
   generation: number;
   /** A turn of its session is under way, prompted or begun by the harness itself. */
   turning: boolean;
+  /** What the turn under way is doing right now, for the console; unset between turns. */
+  live?: LiveStep | undefined;
   /** Checks on background work after a turn ended with some still running. */
   watch?: ReturnType<typeof setInterval> | undefined;
   /** Its harness reported a failed compaction, or a turn too large for the context: why. */
@@ -100,6 +107,23 @@ interface Line {
    * a fresh one that starts from the brief, instead of resuming a context with no room left.
    */
   full?: string | undefined;
+}
+
+/** What a line's turn is doing this moment: thinking, or running a tool (named, not yet finished). */
+export interface LiveStep {
+  readonly kind: "thinking" | "tool";
+  readonly tool?: string;
+  readonly at: number;
+}
+
+/** Values shorter than this are not taken out of a step: too likely to be ordinary words. */
+const SECRET_MIN = 6;
+
+/** Take the values of the line's variables out of what a step says (docs/spec.md 4.9: never stored). */
+export function redact(text: string, secrets: readonly string[]): string {
+  let out = text;
+  for (const secret of secrets) if (secret.length >= SECRET_MIN) out = out.split(secret).join("••••");
+  return out;
 }
 
 export class Lines {
@@ -161,6 +185,12 @@ export class Lines {
     line.pending.push(input);
     if (task.lineState !== "running") this.deps.store.updateLine(task.id, { lineState: "queued" });
     this.schedule(task.agentId);
+  }
+
+  /** What the line's turn is doing this moment, while one is under way. */
+  live(taskId: string): LiveStep | undefined {
+    const line = this.lines.get(taskId);
+    return line?.active ? line.live : undefined;
   }
 
   /** How many lines of this agent are working or waiting for a free line. */
@@ -327,14 +357,23 @@ export class Lines {
     const dir = this.deps.dir(agent, task);
     mkdirSync(dir, { recursive: true });
     const own = (await this.deps.agentEnv(agent.id)) ?? {};
+    const base = this.deps.baseEnv?.() ?? {};
+    const mine = this.deps.env(agent, task);
+    const env = { ...base, ...own, ...mine };
     const options = {
       harness: agent.harness,
       model: agent.model,
       effort: agent.effort,
       cwd: dir,
       appendSystemPrompt: this.deps.manual(agent, task),
-      env: { ...this.deps.baseEnv?.(), ...own, ...this.deps.env(agent, task) },
+      env,
     };
+    // The owner's variables, the proxy (it can carry a password) and the line's token; not Mingle's
+    // own address or the CLI's path, which steps name all the time. Longest first, so a value that
+    // contains another is taken out whole.
+    const secrets = [...Object.values(base), ...Object.values(own), mine.MINGLE_TOKEN ?? ""].sort(
+      (x, y) => y.length - x.length,
+    );
     const events = {
       onTurnStarted: () => {
         if (gen !== line.generation) return;
@@ -343,11 +382,20 @@ export class Lines {
       },
       onActivity: (kind: "thinking" | "tool", detail?: string) => {
         if (gen !== line.generation) return;
+        line.live = { kind, ...(kind === "tool" && detail ? { tool: detail } : {}), at: Date.now() };
         this.deps.onActivity?.(task.id, kind, detail);
+      },
+      onAction: (tool: string, input?: string) => {
+        if (gen !== line.generation) return;
+        line.live = undefined;
+        const action = { at: Date.now(), tool, detail: actionDetail(redact(input ?? "", secrets)) };
+        if (this.deps.onAction) this.deps.onAction(task.id, action);
+        else this.deps.store.addTaskAction(task.id, action);
       },
       onTurnEnded: (outcome: TurnEnd) => {
         if (gen !== line.generation) return;
         line.turning = false;
+        line.live = undefined;
         if (outcome.kind === "failed" && outcome.failure === "input_too_large") {
           line.noRoom ??= `input too large${outcome.reason ? `: ${outcome.reason}` : ""}`;
         }
@@ -498,6 +546,7 @@ export class Lines {
     const gen = ++line.generation;
     line.active = false;
     line.turning = false;
+    line.live = undefined;
     line.steered.clear();
     this.unwatch(line);
     const session = line.session;

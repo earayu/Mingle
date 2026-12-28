@@ -66,6 +66,9 @@ const SELF_ROUTES: readonly (readonly [string, RegExp])[] = [
   ["DELETE", /^\/chats\/[^/]+\/hearing$/],
   ["POST", /^\/(contacts|chats)\/[^/]+\/access$/],
   ["POST", /^\/messages\/(retry|ignore)$/],
+  // Its own tasks in full, and starting work that stopped with an error again (docs/spec.md 4.13).
+  ["GET", /^\/tasks\/[^/]+$/],
+  ["POST", /^\/tasks\/[^/]+\/retry$/],
 ];
 
 /**
@@ -1541,24 +1544,80 @@ export function createApi(mingle: Mingle): Hono<Env> {
       .filter((t) => t.status !== "closed")
       // Work under way first, oldest first; what finished today after it.
       .sort((a, b) => Number(a.status === "done") - Number(b.status === "done") || a.createdAt - b.createdAt)
-      .map((t) => {
-        const chat = t.fromChat ? chatOf(t.fromChat) : undefined;
-        const platform = chat ? connectionOf(chat.connectionId)?.platform : undefined;
-        return {
-          id: t.id,
-          title: t.title,
-          status: t.status,
-          line: t.lineState ? lineState(t) : null,
-          summary: t.summary,
-          progress: t.progress,
-          error: t.lineError,
-          createdAt: t.createdAt,
-          updatedAt: t.updatedAt,
-          from: chat ? { name: chat.name, platform } : null,
-        };
-      });
+      .map((t) => taskView(t, chatOf, connectionOf));
     return c.json({ tasks, reminders: store.reminders(agent.id) });
   });
+
+  /** A task as the console's task list shows it: where it came from, where it stands, its latest step. */
+  const taskView = (
+    t: Task,
+    chatOf: (id: string) => Chat | undefined = (id) => store.chat(id),
+    connectionOf: (id: string) => Connection | undefined = (id) => store.connection(id),
+  ) => {
+    const chat = t.fromChat ? chatOf(t.fromChat) : undefined;
+    const platform = chat ? connectionOf(chat.connectionId)?.platform : undefined;
+    const state = t.lineState ? lineState(t) : null;
+    const live = state === "running" ? mingle.lineLive(t.id) : undefined;
+    const last = state === "running" && !live?.tool ? store.taskActions(t.id).at(-1) : undefined;
+    return {
+      id: t.id,
+      title: t.title,
+      status: t.status,
+      line: state,
+      summary: t.summary,
+      progress: t.progress,
+      error: t.lineError,
+      createdAt: t.createdAt,
+      updatedAt: t.updatedAt,
+      from: chat ? { name: chat.name, platform } : null,
+      /** What its line is on now: the tool running this moment, or else the step it finished last. */
+      step: live?.tool ? { tool: live.tool, detail: "" } : last ? { tool: last.tool, detail: last.detail } : null,
+    };
+  };
+
+  /**
+   * One task in full (docs/spec.md 4.13 "任务详情"): why it was started, what was asked, the steps
+   * its line took, what it said and was told, and how it ended.
+   */
+  app.get("/v1/admin/agents/:id/tasks/:taskId", (c) => {
+    const agent = mingle.agent(c.req.param("id"));
+    const task = store.task(agent.id, c.req.param("taskId"));
+    if (!task) throw notFound("task", c.req.param("taskId"));
+    const view = activityView(agent);
+    const withChat = (m: Message) => {
+      const chat = store.chat(m.chatId);
+      const platform = chat ? store.connection(chat.connectionId)?.platform : undefined;
+      return chat && platform ? view({ ...m, chat, platform }) : undefined;
+    };
+    const messages = store
+      .taskMessages(task)
+      .map(withChat)
+      .filter((m) => m !== undefined);
+    const live = mingle.lineLive(task.id);
+    return c.json({
+      ...taskView(task),
+      brief: task.brief,
+      /** The message it was started from, when it still exists; also the first of `messages`. */
+      source: messages.find((m) => m.id === task.fromMessage) ?? null,
+      threadChat: task.threadChat,
+      actions: store.taskActions(task.id),
+      live: live ? { kind: live.kind, tool: live.tool ?? null, at: live.at } : null,
+      tells: store.taskTells(task.id),
+      messages: messages.filter((m) => m.id !== task.fromMessage),
+    });
+  });
+
+  /** The owner adds something to a task's work from the console; its line hears it, the main session does not. */
+  app.post("/v1/admin/agents/:id/tasks/:taskId/tell", async (c) => {
+    const { text } = objectBody(await c.req.json().catch(() => ({})));
+    const task = mingle.ownerTellTask(c.req.param("id"), c.req.param("taskId"), typeof text === "string" ? text : "");
+    return c.json(taskView(task));
+  });
+
+  /** The owner starts work that stopped with an error again. */
+  app.post("/v1/admin/agents/:id/tasks/:taskId/retry", (c) =>
+    c.json(taskView(mingle.retryTask(c.req.param("id"), c.req.param("taskId")))),
+  );
 
   /** The owner stops a reminder; the agent hears it with its next input (docs/spec.md 4.6). */
   app.delete("/v1/admin/agents/:id/reminders/:reminderId", (c) => {

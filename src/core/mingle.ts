@@ -86,7 +86,7 @@ import {
 } from "./hearing.ts";
 import { createHome, memorySize, readRole, writeRole } from "./home.ts";
 import { slugify } from "./ids.ts";
-import { Lines } from "./lines.ts";
+import { Lines, type LiveStep } from "./lines.ts";
 import { BACKOFF_MS, type LinkEffect, type LinkEvent, type LinkState, step, stored } from "./link.ts";
 import { accessText, botBrakeNote, LiveReplies, pausedNote, stopNote } from "./live.ts";
 import { renderManual } from "./manual.ts";
@@ -111,6 +111,8 @@ import { BotHops, trigger } from "./trigger.ts";
 
 /** Messages before the one a line works for that its brief carries (docs/spec.md 4.13). */
 const LINE_SOURCE_BEFORE = 10;
+/** The longest addition the owner can send a task from the console. */
+const OWNER_TELL_CHARS = 4000;
 /** How much of its thread a line reads when its old conversation could not be resumed (docs/spec.md 4.13). */
 const LINE_THREAD_RECENT = 30;
 export interface OnboardingSession {
@@ -3360,6 +3362,50 @@ export class Mingle {
     );
     this.log(`${agent.name}: owner closed task ${task.id}`);
     return true;
+  }
+
+  /** What a task's line is doing this moment, while a turn is under way (docs/spec.md 4.13 "任务详情"). */
+  lineLive(taskId: string): LiveStep | undefined {
+    return this.lines.live(taskId);
+  }
+
+  /**
+   * The owner adds something to a task's work from the console (docs/spec.md 4.13 "任务详情"): it
+   * goes into the line's turn under way, or wakes it, the way a follow-up in its thread does; the
+   * main session is not interrupted. Kept with the task as its record.
+   */
+  ownerTellTask(idOrSlug: string, taskId: string, text: string): Task {
+    const agent = this.agent(idOrSlug);
+    const task = this.store.task(agent.id, taskId);
+    if (!task) throw notFound("task", taskId);
+    const words = text.trim();
+    if (!words) throw new MingleError("text_required", "say what to add to the task");
+    if (words.length > OWNER_TELL_CHARS)
+      throw new MingleError("text_too_long", `keep it under ${OWNER_TELL_CHARS} characters`);
+    if (!task.lineState) throw new MingleError("task_no_line", "this task is a note; nothing works on it to tell", 409);
+    if (task.lineState === "ended" || task.status === "closed")
+      throw new MingleError("task_stopped", "this task was stopped; nothing works on it any more", 409);
+    this.store.addTaskTell(task.id, { at: Date.now(), text: words });
+    if (task.status !== "in_progress") this.store.setTaskStatus(agent.id, task.id, "in_progress");
+    this.lines.wake(task.id, `[mingle] The owner adds this from the console:\n${words}`);
+    this.log(`${agent.name}: owner added to task ${task.id}`);
+    return this.store.task(agent.id, task.id) as Task;
+  }
+
+  /** The owner starts a task whose line stopped with an error again, from where it was. */
+  retryTask(idOrSlug: string, taskId: string): Task {
+    const agent = this.agent(idOrSlug);
+    const task = this.store.task(agent.id, taskId);
+    if (!task) throw notFound("task", taskId);
+    if (task.lineState !== "error" || task.status === "closed")
+      throw new MingleError("task_not_failed", "only work that stopped with an error can be tried again", 409);
+    if (task.status !== "in_progress") this.store.setTaskStatus(agent.id, task.id, "in_progress");
+    this.lines.wake(
+      task.id,
+      `[mingle] The owner asked you to try this task again from the console. It stopped with: ${task.lineError ?? "an error"}. Continue where you left off.`,
+    );
+    this.log(`${agent.name}: owner retried task ${task.id}`);
+    return this.store.task(agent.id, task.id) as Task;
   }
 
   // ------------------------------------------------------------------- lines

@@ -28,7 +28,7 @@ import {
 import { fetchCached, peek, prefetchCached, reconcileList, remember, useCached } from "./cache.ts";
 import { focusGroupRow, GroupList, GroupPage, groupsFrom } from "./Groups.tsx";
 import { HandoffItem, HandoffSection } from "./Handoff.tsx";
-import { errorText, type MessageKey, statusDetailText, type Translate, useI18n } from "./i18n.ts";
+import { errorText, type MessageKey, statusDetailText, useI18n } from "./i18n.ts";
 import { ModelPicker } from "./NewAgent.tsx";
 import { online, useOnline } from "./online.ts";
 import { Profile } from "./Profile.tsx";
@@ -37,6 +37,7 @@ import { usePolling } from "./poll.ts";
 import { OnlineRows } from "./Settings.tsx";
 import { SshSetup, useSshHosts } from "./SshLocation.tsx";
 import { KEYS, keysAria, onEscape, usePageShortcuts } from "./shortcuts.ts";
+import { TaskPage } from "./TaskPage.tsx";
 import {
   AgentStatusText,
   ApiKeyHint,
@@ -66,7 +67,16 @@ import {
   ThreadIcon,
   Waiting,
 } from "./ui.tsx";
-import { checkFailureSummary, reminderStatus, taskStatus, type WorkDot } from "./work.ts";
+import {
+  checkFailureSummary,
+  lineLabel,
+  lineTagClass,
+  personLabel,
+  reminderStatus,
+  stepLabel,
+  taskStatus,
+  type WorkDot,
+} from "./work.ts";
 
 type WorkData = { tasks: Task[]; reminders: Reminder[] };
 
@@ -82,8 +92,8 @@ export const AgentPage = memo(function AgentPage({
 }: {
   agent: AgentView;
   version: string;
-  /** A link or a notification opened a tab: each new request switches to it, once. */
-  requestedTab?: { tab: Tab } | undefined;
+  /** A link or a notification opened a tab (or a task's page): each new request switches to it, once. */
+  requestedTab?: { tab: Tab; task?: string } | undefined;
   onNavigate: Navigate;
   onChanged: () => Promise<void> | void;
 }) {
@@ -105,6 +115,10 @@ export const AgentPage = memo(function AgentPage({
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [tab, setTab] = useState<Tab>(() => requestedTab?.tab ?? "activity");
+  // The task whose own page is open in place of the activity (docs/spec.md 4.13 "任务详情").
+  const [taskId, setTaskId] = useState<string | null>(() => requestedTab?.task ?? null);
+  // Back from a task to the message it was started from: that conversation opens at it.
+  const [reveal, setReveal] = useState<{ chatId: string; messageId: string } | null>(null);
   const connectionsRef = useRef<HTMLElement>(null);
   const handoffRef = useRef<HTMLDivElement>(null);
   const [handoffRequest, setHandoffRequest] = useState(0);
@@ -259,8 +273,24 @@ export const AgentPage = memo(function AgentPage({
     setGroupBackTo(null);
   }, [agent.id]);
   useEffect(() => {
-    if (requestedTab) setTab(requestedTab.tab);
+    if (!requestedTab) return;
+    setTab(requestedTab.tab);
+    setTaskId(requestedTab.task ?? null);
   }, [requestedTab]);
+  // A task's page opens in the main column, over the activity, from anywhere on the agent's page.
+  const openTask = useCallback((id: string) => {
+    setTab("activity");
+    setBot(null);
+    setGroupId(null);
+    setReveal(null);
+    setTaskId(id);
+    scrollerRef.current?.scrollTo({ top: 0 });
+  }, []);
+  const closeTask = useCallback(() => setTaskId(null), []);
+  const showMessage = useCallback((chatId: string, messageId: string) => {
+    setTaskId(null);
+    setReveal({ chatId, messageId });
+  }, []);
   // Poll the active view briskly and ease off background tabs; ETag 304 keeps unchanged ticks free.
   usePolling(refreshActivity, tab === "activity" ? 2500 : 8000);
   usePolling(refreshWork, tab === "activity" ? 2500 : 6000);
@@ -618,6 +648,15 @@ export const AgentPage = memo(function AgentPage({
                     </Group>
                   </Section>
                 </>
+              ) : taskId ? (
+                <TaskPage
+                  key={taskId}
+                  agentId={agent.id}
+                  taskId={taskId}
+                  onBack={closeTask}
+                  onShowMessage={showMessage}
+                  onChanged={() => void refreshWork()}
+                />
               ) : (
                 <>
                   {!agent.hasReplied ? (
@@ -653,6 +692,8 @@ export const AgentPage = memo(function AgentPage({
                         onIgnore={ignore}
                         onOpenChat={openChatTab}
                         onOpenGroup={openGroupSettings}
+                        onOpenTask={openTask}
+                        reveal={reveal}
                       />
                     ) : activityError ? null : (
                       <div className="flex flex-col items-start gap-3 rounded-card border border-line bg-bg2 p-5">
@@ -686,7 +727,15 @@ export const AgentPage = memo(function AgentPage({
                     )}
                   </Section>
                   <div className="flex flex-col gap-7 min-[1140px]:hidden">
-                    <Work agentId={agent.id} work={work} error={workError} onRetry={refreshWork} onDropped={dropWork} />
+                    <Work
+                      agentId={agent.id}
+                      work={work}
+                      error={workError}
+                      onRetry={refreshWork}
+                      onDropped={dropWork}
+                      selected={tab === "activity" ? taskId : null}
+                      onOpen={openTask}
+                    />
                   </div>
                 </>
               )}
@@ -707,7 +756,15 @@ export const AgentPage = memo(function AgentPage({
               }}
             />
           ) : null}
-          <Work agentId={agent.id} work={work} error={workError} onRetry={refreshWork} onDropped={dropWork} />
+          <Work
+            agentId={agent.id}
+            work={work}
+            error={workError}
+            onRetry={refreshWork}
+            onDropped={dropWork}
+            selected={tab === "activity" ? taskId : null}
+            onOpen={openTask}
+          />
         </aside>
       </div>
     </>
@@ -1091,12 +1148,18 @@ const Work = memo(function Work({
   error,
   onRetry,
   onDropped,
+  selected,
+  onOpen,
 }: {
   agentId: string;
   work: WorkData | null;
   error: boolean;
   onRetry: () => Promise<void>;
   onDropped: (kind: "tasks" | "reminders", id: string) => void;
+  /** The task whose page is open, shown selected. */
+  selected?: string | null;
+  /** Open a task's own page in the main column. */
+  onOpen: (taskId: string) => void;
 }) {
   const { t, locale } = useI18n();
   if (work === null) {
@@ -1124,13 +1187,23 @@ const Work = memo(function Work({
             {work.tasks.map((task) => {
               if (task.line) {
                 return (
-                  <LineRow key={task.id} agentId={agentId} task={task} onDropped={() => onDropped("tasks", task.id)} />
+                  <LineRow
+                    key={task.id}
+                    agentId={agentId}
+                    task={task}
+                    selected={selected === task.id}
+                    onOpen={() => onOpen(task.id)}
+                    onDropped={() => onDropped("tasks", task.id)}
+                  />
                 );
               }
               const status = taskStatus(task);
               return (
                 <WorkRow
                   key={task.id}
+                  selected={selected === task.id}
+                  onOpen={() => onOpen(task.id)}
+                  openLabel={t("line.open", { title: task.title })}
                   dot={status.dot}
                   dotLabel={t(status.labelKey)}
                   label={task.title}
@@ -1269,71 +1342,143 @@ function LineIcon() {
   );
 }
 
-/** How long something has been under way, in minutes or hours. */
-function since(ms: number, t: Translate): string {
-  const minutes = Math.max(1, Math.round((Date.now() - ms) / 60_000));
-  return minutes < 60
-    ? t("line.minutes", { count: String(minutes) })
-    : t("line.hours", { count: String(Math.round(minutes / 60)) });
-}
-
 /**
- * A piece of work the agent does beside the conversation (docs/spec.md 4.13): where it came from,
- * where it stands, and a way to stop it. Finished work shows what it reported.
+ * A piece of work the agent does beside the conversation (docs/spec.md 4.13): what it is, where it
+ * came from and where it stands, and what it is on right now. The whole card opens the task's page;
+ * work under way also has "stop", asked once in place.
  */
-function LineRow({ agentId, task, onDropped }: { agentId: string; task: Task; onDropped: () => void }) {
+function LineRow({
+  agentId,
+  task,
+  selected,
+  onOpen,
+  onDropped,
+}: {
+  agentId: string;
+  task: Task;
+  selected: boolean;
+  onOpen: () => void;
+  onDropped: () => void;
+}) {
   const { t } = useI18n();
   const state = task.line ?? "waiting";
   const active = state !== "done" && state !== "stopped";
-  const status =
-    state === "running" ? `${t("line.running", { time: since(task.createdAt, t) })}` : t(`line.${state}` as MessageKey);
-  const detail = (
-    <span className="flex min-w-0 flex-col gap-0.5">
-      {task.from ? (
-        <span className="flex min-w-0 items-center gap-1">
-          {task.from.platform ? <PlatformIcon platform={task.from.platform} size={12} /> : null}
-          <span className="truncate">
-            {task.from.platform === "local" ? t("privateChat.title") : (task.from.name ?? t("chat.dm"))}
-          </span>
+  const stoppable = active && state !== "error";
+  const workStatus = taskStatus(task);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const stopButton = useRef<HTMLButtonElement>(null);
+  const wasConfirming = useRef(false);
+  useEffect(() => {
+    if (wasConfirming.current && !confirming) stopButton.current?.focus();
+    wasConfirming.current = confirming;
+  }, [confirming]);
+  const step = state === "running" && task.step ? stepLabel(task.step, t) : null;
+  const now = step ? [step.label, step.detail].filter(Boolean).join(": ") : null;
+  return (
+    <div
+      className={`group relative flex flex-col gap-1 px-4 py-3 transition-colors duration-[120ms] ${selected ? "bg-accent-tint shadow-[inset_2px_0_0_var(--color-accent)]" : confirming ? "bg-bg2" : "hover:bg-bg2"}`}
+    >
+      <span className="flex min-w-0 items-start gap-2.5">
+        <span className="flex h-[1lh] shrink-0 items-center" title={t(workStatus.labelKey)}>
+          <StatusDot state={workStatus.dot} />
+          <span className="sr-only">{t(workStatus.labelKey)}</span>
         </span>
-      ) : null}
-      {active && state !== "error" && task.progress ? (
-        <span className="truncate text-ink3" title={task.progress}>
-          {task.progress}
+        {/* The card's own click: stretched over it, under the buttons that sit on top. */}
+        <button
+          type="button"
+          onClick={onOpen}
+          aria-current={selected ? "true" : undefined}
+          aria-label={t("line.open", { title: task.title })}
+          className="min-w-0 flex-1 rounded-small text-left after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-accent"
+        >
+          <span className="line-clamp-2 wrap-anywhere" title={task.title}>
+            {task.title}
+          </span>
+        </button>
+        {stoppable && !confirming ? (
+          <Button
+            ref={stopButton}
+            small
+            variant="ghost"
+            className="relative z-10 -my-1 -mr-2"
+            aria-label={t("line.stopLabel", { title: task.title })}
+            onClick={() => setConfirming(true)}
+          >
+            {t("line.stop")}
+          </Button>
+        ) : !stoppable ? (
+          <span aria-hidden className="flex h-[1lh] shrink-0 items-center">
+            <ChevronIcon />
+          </span>
+        ) : null}
+      </span>
+      <span className="flex min-w-0 items-center gap-2 pl-[18px] text-caption text-ink2">
+        <span className="flex min-w-0 flex-1 items-center gap-1">
+          {task.from?.platform ? <PlatformIcon platform={task.from.platform} size={12} /> : null}
+          {task.from ? (
+            <span className="truncate">
+              {task.from.platform === "local" ? t("privateChat.title") : (task.from.name ?? t("chat.dm"))}
+            </span>
+          ) : null}
+        </span>
+        <span className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 ${lineTagClass(state)}`}>
+          {lineLabel(task, t)}
+        </span>
+      </span>
+      {active && state !== "error" && (now || task.progress) ? (
+        <span
+          className={`truncate pl-[18px] text-caption text-ink3 ${now ? "font-mono" : ""}`}
+          title={now ?? task.progress ?? undefined}
+        >
+          {now ? `▸ ${now}` : task.progress}
         </span>
       ) : null}
       {state === "done" && task.summary ? (
-        <span className="line-clamp-2 text-ink3" title={task.summary}>
+        <span className="line-clamp-2 pl-[18px] text-caption text-ink3" title={task.summary}>
           {task.summary}
         </span>
       ) : null}
-      {state === "error" && task.error ? <span className="line-clamp-2 text-red">{task.error}</span> : null}
-    </span>
-  );
-  const workStatus = taskStatus(task);
-  const tag = (
-    <span
-      className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-caption ${state === "error" ? "border border-red-line bg-red-tint text-red" : state === "done" ? "border border-line2 text-green" : "bg-bg3 text-ink2"}`}
-    >
-      {status}
-    </span>
-  );
-  return active ? (
-    <WorkRow
-      dot={workStatus.dot}
-      dotLabel={t(workStatus.labelKey)}
-      label={task.title}
-      detail={detail}
-      aside={tag}
-      action={t("line.stop")}
-      actionLabel={t("line.stopLabel", { title: task.title })}
-      ask={t("line.stopAsk")}
-      confirm={t("line.stop")}
-      run={() => api.closeTask(agentId, task.id)}
-      onDone={onDropped}
-    />
-  ) : (
-    <WorkRow dot={workStatus.dot} dotLabel={t(workStatus.labelKey)} label={task.title} detail={detail} aside={tag} />
+      {state === "error" && task.error ? (
+        <span className="line-clamp-2 pl-[18px] text-caption wrap-anywhere text-red">{task.error}</span>
+      ) : null}
+      {confirming ? (
+        // biome-ignore lint/a11y/noStaticElementInteractions: Escape backs out of the question it belongs to
+        <span
+          className="relative z-10 flex w-full items-center justify-end gap-1.5 pt-1"
+          onKeyDown={onEscape(() => {
+            if (!busy) setConfirming(false);
+          })}
+        >
+          <span className="sr-only">{t("line.stopAsk")}</span>
+          <Button
+            small
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              setFailure(null);
+              try {
+                await api.closeTask(agentId, task.id);
+                onDropped();
+              } catch (error) {
+                if (error instanceof ApiError && error.status === 404) onDropped();
+                else setFailure(errorText(t, error));
+                setConfirming(false);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            {t("line.stop")}
+          </Button>
+          <Button small variant="ghost" autoFocus disabled={busy} onClick={() => setConfirming(false)}>
+            {t("work.keep")}
+          </Button>
+        </span>
+      ) : null}
+      {failure ? <p className="relative z-10 pl-[18px] text-caption text-red">{failure}</p> : null}
+    </div>
   );
 }
 
@@ -1350,6 +1495,9 @@ function WorkRow({
   danger = false,
   run,
   onDone,
+  onOpen,
+  openLabel,
+  selected = false,
 }: {
   dot?: WorkDot;
   dotLabel?: string;
@@ -1364,6 +1512,10 @@ function WorkRow({
   danger?: boolean;
   run?: () => Promise<unknown>;
   onDone?: () => void;
+  /** The row opens the task's own page: the whole row is its button, under the action. */
+  onOpen?: () => void;
+  openLabel?: string;
+  selected?: boolean;
 }) {
   const { t } = useI18n();
   const [confirming, setConfirming] = useState(false);
@@ -1379,7 +1531,7 @@ function WorkRow({
     <GroupRow
       compact
       align="start"
-      className={`group relative flex-wrap transition-colors duration-[120ms] ${confirming ? (danger ? "bg-red-tint" : "bg-bg2") : ""}`}
+      className={`group relative flex-wrap transition-colors duration-[120ms] ${confirming ? (danger ? "bg-red-tint" : "bg-bg2") : selected ? "bg-accent-tint shadow-[inset_2px_0_0_var(--color-accent)]" : onOpen ? "hover:bg-bg2" : ""}`}
     >
       <span className="flex min-w-0 flex-1 items-start gap-2.5">
         {dot ? (
@@ -1390,15 +1542,29 @@ function WorkRow({
         ) : null}
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="flex min-w-0 items-start gap-2">
-            <span className="min-w-0 flex-1 line-clamp-2 wrap-anywhere" title={label}>
-              {label}
-            </span>
+            {onOpen ? (
+              <button
+                type="button"
+                onClick={onOpen}
+                aria-current={selected ? "true" : undefined}
+                aria-label={openLabel}
+                className="min-w-0 flex-1 text-left after:absolute after:inset-0 after:content-[''] focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-accent"
+              >
+                <span className="line-clamp-2 wrap-anywhere" title={label}>
+                  {label}
+                </span>
+              </button>
+            ) : (
+              <span className="min-w-0 flex-1 line-clamp-2 wrap-anywhere" title={label}>
+                {label}
+              </span>
+            )}
             {!confirming ? (
               <>
                 {aside}
                 {/* Over the row's end on hover or focus, so it takes no room from the text otherwise. */}
                 {action ? (
-                  <span className="pointer-events-none absolute top-2 right-3 bg-card pl-1 opacity-0 shadow-[-14px_0_10px_-2px_var(--color-card)] transition-opacity duration-[120ms] group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:static [@media(hover:none)]:-my-1 [@media(hover:none)]:opacity-100 [@media(hover:none)]:shadow-none">
+                  <span className="pointer-events-none absolute top-2 right-3 z-10 bg-card pl-1 opacity-0 shadow-[-14px_0_10px_-2px_var(--color-card)] transition-opacity duration-[120ms] group-hover:pointer-events-auto group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:opacity-100 [@media(hover:none)]:pointer-events-auto [@media(hover:none)]:static [@media(hover:none)]:-my-1 [@media(hover:none)]:opacity-100 [@media(hover:none)]:shadow-none">
                     <Button
                       ref={actionButton}
                       small
@@ -1419,7 +1585,7 @@ function WorkRow({
       {confirming ? (
         // biome-ignore lint/a11y/noStaticElementInteractions: Escape backs out of the question it belongs to
         <span
-          className="flex w-full items-center justify-end gap-1.5"
+          className="relative z-10 flex w-full items-center justify-end gap-1.5"
           onKeyDown={onEscape(() => {
             if (!busy) setConfirming(false);
           })}
@@ -2105,6 +2271,8 @@ const ActivityList = memo(function ActivityList({
   onIgnore,
   onOpenChat,
   onOpenGroup,
+  onOpenTask,
+  reveal,
 }: {
   agent: AgentView;
   conversations: Conversation[];
@@ -2115,6 +2283,10 @@ const ActivityList = memo(function ActivityList({
   onOpenChat: () => void;
   /** A group's settings live in the agent's settings; its row links there. */
   onOpenGroup: (chatId: string) => void;
+  /** The work a message started or was handed to: its line under the message opens the task. */
+  onOpenTask: (taskId: string) => void;
+  /** Back from a task: open the conversation at the message it was started from. */
+  reveal: { chatId: string; messageId: string } | null;
 }) {
   const nodes = useMemo(() => conversationTree(conversations), [conversations]);
   // The newest conversation opens by itself: what just happened reads at once, as the timeline did.
@@ -2137,6 +2309,24 @@ const ActivityList = memo(function ActivityList({
       }),
     [],
   );
+  // Back from a task: its conversation (and thread) opens, and the message it started from shows, marked.
+  const revealed = useRef<typeof reveal>(null);
+  useEffect(() => {
+    if (!reveal || revealed.current === reveal) return;
+    const node = nodes.find((n) => n.key === reveal.chatId || n.threads.some((th) => th.chat.id === reveal.chatId));
+    if (!node) return;
+    revealed.current = reveal;
+    setOpen((current) => new Set([...current, node.key, reveal.chatId]));
+    requestAnimationFrame(() => {
+      const message = document.querySelector<HTMLElement>(`[data-message="${CSS.escape(reveal.messageId)}"]`);
+      const row = document.querySelector<HTMLElement>(`[data-conversation="${CSS.escape(node.key)}"]`);
+      (message ?? row)?.scrollIntoView({ block: "center" });
+      row?.focus({ preventScroll: true });
+      if (!message) return;
+      message.classList.add("revealed");
+      setTimeout(() => message.classList.remove("revealed"), 1800);
+    });
+  }, [reveal, nodes]);
   // Handoffs go in among the conversations by time, no further back than the conversations shown reach.
   const rows = useMemo(() => {
     const oldest = conversations.length >= 20 ? Math.min(...conversations.map((c) => c.latestAt)) : 0;
@@ -2186,6 +2376,7 @@ const ActivityList = memo(function ActivityList({
               }
               onToggle={row.node.platform === "local" ? onOpenChat : toggle}
               onOpenGroup={onOpenGroup}
+              onOpenTask={onOpenTask}
               onRetry={onRetry}
               onIgnore={onIgnore}
             />
@@ -2203,6 +2394,7 @@ const ConversationRow = memo(function ConversationRow({
   openThreads,
   onToggle,
   onOpenGroup,
+  onOpenTask,
   onRetry,
   onIgnore,
 }: {
@@ -2213,6 +2405,7 @@ const ConversationRow = memo(function ConversationRow({
   openThreads: string;
   onToggle: (key: string) => void;
   onOpenGroup: (chatId: string) => void;
+  onOpenTask: (taskId: string) => void;
   onRetry: (ids: string[]) => Promise<void>;
   onIgnore: (ids: string[]) => Promise<void>;
 }) {
@@ -2273,7 +2466,13 @@ const ConversationRow = memo(function ConversationRow({
       {expanded ? (
         <div className="rise">
           {node.own ? (
-            <ConversationMessages agent={agent} conversation={node.own} onRetry={onRetry} onIgnore={onIgnore} />
+            <ConversationMessages
+              agent={agent}
+              conversation={node.own}
+              onOpenTask={onOpenTask}
+              onRetry={onRetry}
+              onIgnore={onIgnore}
+            />
           ) : null}
           {node.threads.map((thread) => {
             const threadOpen = openThreadSet?.has(thread.chat.id) ?? false;
@@ -2301,6 +2500,7 @@ const ConversationRow = memo(function ConversationRow({
                       agent={agent}
                       conversation={thread}
                       thread
+                      onOpenTask={onOpenTask}
                       onRetry={onRetry}
                       onIgnore={onIgnore}
                     />
@@ -2423,29 +2623,19 @@ function ConversationHead({
 }
 
 /** Who said it: their name, "you" when it cannot mean two people, or a stable label. */
-function personLabel(t: Translate, m: Activity | undefined): string {
-  if (!m) return "";
-  return (
-    m.sender ??
-    (m.senderIsOnlyOwner
-      ? t("activity.you")
-      : m.contactId
-        ? t("activity.unnamed", { id: m.contactId })
-        : t("activity.someone"))
-  );
-}
-
 /** An open conversation, read top-down as it was said; earlier messages on request. */
 function ConversationMessages({
   agent,
   conversation,
   thread = false,
+  onOpenTask,
   onRetry,
   onIgnore,
 }: {
   agent: AgentView;
   conversation: Conversation;
   thread?: boolean;
+  onOpenTask: (taskId: string) => void;
   onRetry: (ids: string[]) => Promise<void>;
   onIgnore: (ids: string[]) => Promise<void>;
 }) {
@@ -2505,14 +2695,19 @@ function ConversationMessages({
           </div>
           <p className="selectable line-clamp-4 whitespace-pre-wrap wrap-anywhere">{m.body}</p>
           {m.line && (m.line.started || m.direction === "in") ? (
-            <p className="flex min-w-0 items-center gap-1.5 text-caption text-ink3">
+            <button
+              type="button"
+              onClick={() => m.line && onOpenTask(m.line.id)}
+              className="flex min-h-6 min-w-0 items-center gap-1.5 self-start rounded-small text-left text-caption text-ink3 hover:text-ink2 hover:underline focus-visible:outline-2 focus-visible:outline-accent"
+            >
               <LineIcon />
               <span className="truncate">
                 {t(m.line.started ? "line.started" : "line.handed", { title: m.line.title })}
                 {" · "}
                 {m.line.state === "running" ? t("line.now") : t(`line.${m.line.state}` as MessageKey)}
               </span>
-            </p>
+              <span aria-hidden>›</span>
+            </button>
           ) : null}
           {m.files.length ? (
             <p className="truncate font-mono text-caption text-ink2" title={m.files.join(", ")}>
