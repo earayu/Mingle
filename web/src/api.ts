@@ -93,6 +93,8 @@ export type Platform =
   | "local";
 
 export interface ConnectionView {
+  /** Present when this bot can withdraw unanswered group progress messages. */
+  groupUnanswered?: boolean;
   id: string;
   platform: Platform;
   bot: string | null;
@@ -784,6 +786,8 @@ export const api = {
     call<{ id: string; bot: string | null }>("POST", `/v1/admin/agents/${id}/connections`, { platform, credentials }),
   disconnect: (connectionId: string) => call("DELETE", `/v1/admin/connections/${connectionId}`),
   /** Try an offline bot again now. */
+  setGroupUnanswered: (id: string, on: boolean) =>
+    call<{ on: boolean }>("PUT", `/v1/admin/connections/${id}/group-unanswered`, { on }),
   reconnect: (connectionId: string) => call("POST", `/v1/admin/connections/${connectionId}/reconnect`),
   /** What the owner can still grant the bot on the platform, read live; empty while it is offline. */
   permissions: (connectionId: string) =>

@@ -333,6 +333,10 @@ const en = {
   "connection.detail.credentials_missing":
     "This bot's credentials are no longer on the Agent’s host. Remove it and connect it again.",
   "connection.reconnect": "Reconnect",
+  "connection.groupReplies": "Group replies",
+  "connection.unanswered": "Show “No reply yet” in groups",
+  "connection.unansweredHint":
+    "Turn off to withdraw the progress message if there’s no answer. The group may see a recall notice. Direct messages are unchanged.",
   "connection.permissions": "Permissions",
   "connection.permissionsHint":
     "The bot asks for the permissions it needs when it is created. Missing one? Scan again to add it to the same app.",
@@ -1386,6 +1390,9 @@ const zh: Record<MessageKey, string> = {
   "connection.detail.unknown": "连接断开了，Mingle 会自动重试。",
   "connection.detail.credentials_missing": "Agent 所属主机上找不到这个机器人的凭据。移除后重新连接。",
   "connection.reconnect": "重新连接",
+  "connection.groupReplies": "群聊回复",
+  "connection.unanswered": "群里提示“暂未回复”",
+  "connection.unansweredHint": "关闭后，如果没有答复，机器人会尝试收回进度卡。群里可能显示撤回记录。私聊不受影响。",
   "connection.permissions": "权限",
   "connection.permissionsHint": "机器人创建时会申请它需要的权限。缺了某个权限时，再扫一次码即可补到同一个应用上。",
   "connection.permissionsUpdate": "更新权限…",

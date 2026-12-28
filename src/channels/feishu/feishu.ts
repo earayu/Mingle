@@ -92,6 +92,7 @@ export const PROFILE_SCOPES = [
 ];
 
 const CAPABILITIES: Capabilities = {
+  dismissGroupProgress: true,
   quoteReply: true,
   reactions: true,
   typingIndicator: false,
@@ -681,6 +682,18 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
           const card = await openCard(current.rawClient, options.replyTo, options.initial, Boolean(inGroupThread));
           const mention = options.mention ? `<at id=${options.mention}></at> ` : "";
           return {
+            ...(chat.kind !== "dm"
+              ? {
+                  dismiss: async () => {
+                    if (!card.messageId) return card.close();
+                    try {
+                      ok(await current.rawClient.im.v1.message.delete({ path: { message_id: card.messageId } }));
+                    } catch {
+                      await card.close();
+                    }
+                  },
+                }
+              : {}),
             update: async (markdown) => {
               await card.push(markdown).catch(() => {});
             },

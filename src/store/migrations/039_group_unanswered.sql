@@ -1,0 +1,1 @@
+ALTER TABLE connections ADD COLUMN group_unanswered INTEGER NOT NULL DEFAULT 1;

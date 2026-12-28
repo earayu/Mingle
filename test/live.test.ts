@@ -185,6 +185,35 @@ describe("live replies", () => {
     expect(channel.reactions.at(-1)).toBe(`${inbound.platformId}:none`);
   });
 
+  it("lets one bot withdraw only unanswered group progress, keeping the message retryable", async () => {
+    current = await rig(async () => {}, { live: true });
+    const { agentId, admin, channel, mingle } = current;
+    const bot = mingle.store.connections(agentId).find((c) => c.platform === channel.platform);
+    if (!bot) throw new Error("missing connection");
+    const route = `/v1/admin/connections/${bot.id}/group-unanswered`;
+    expect(bot.groupUnanswered).toBe(true);
+    expect((await admin("PUT", route, { on: "false" })).status).toBe(400);
+    expect((await admin("PUT", route, { on: false })).status).toBe(200);
+    expect(mingle.store.connection(bot.id)?.groupUnanswered).toBe(false);
+    const msg = channel.receive({ text: "any news?" });
+    await until(() => channel.dismissed.length === 1);
+    expect(channel.dismissed).toEqual([msg.platformId]);
+    expect(channel.sent).toHaveLength(0);
+    expect(channel.lives[0]?.final).toBeUndefined();
+    const group = mingle.store.agentChats(agentId).find((c) => c.kind === "group");
+    if (!group) throw new Error("missing group");
+    const pending = mingle.store.messageByPlatformId(group.id, msg.platformId);
+    expect(pending?.state).toBe("unanswered");
+    channel.receive({ chat: { platformId: "dm", kind: "dm" }, text: "hello" });
+    await until(() => channel.lives[1]?.final);
+    expect(channel.lives[1]?.final).toBe("*No reply yet.*");
+    await admin("PUT", route, { on: true });
+    await admin("POST", `/v1/admin/agents/${agentId}/messages/retry`, { ids: [pending?.id] });
+    await until(() => channel.lives[2]?.final);
+    expect(channel.lives[2]?.final).toBe("*No reply yet.*");
+    expect(channel.dismissed).toHaveLength(1);
+  });
+
   it("closes a follow-up as answered when the agent's one answer quoted the other message", async () => {
     // "Download the files" then "authorized": the agent answers the request and stays quiet on
     // the go-ahead, even when reminded. The go-ahead got its answer; it is not "unanswered".

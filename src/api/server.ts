@@ -815,6 +815,9 @@ export function createApi(mingle: Mingle): Hono<Env> {
         ownerShared: shared.has(n.id),
         invite: inviteUrl(n.platform, n.botId, n.botName),
         trust: trustOf(n.platform),
+        groupUnanswered: mingle.liveConnection(n.id)?.capabilities().dismissGroupProgress
+          ? n.groupUnanswered
+          : undefined,
         claim: claimView(n),
       })),
       requests: accessRequests(agent.id),
@@ -1979,6 +1982,17 @@ export function createApi(mingle: Mingle): Hono<Env> {
   app.delete("/v1/admin/onboarding/:id", (c) => {
     mingle.cancelOnboarding(c.req.param("id"));
     return c.json({ ok: true });
+  });
+
+  app.put("/v1/admin/connections/:id/group-unanswered", async (c) => {
+    const id = c.req.param("id");
+    const on = (await c.req.json<{ on?: unknown } | null>())?.on;
+    if (typeof on !== "boolean") throw new MingleError("group_unanswered_invalid", "send a boolean as on");
+    if (!store.connection(id)) throw notFound("connection", id);
+    if (!mingle.liveConnection(id)?.capabilities().dismissGroupProgress)
+      throw new MingleError("dismiss_unsupported", "this bot cannot withdraw group progress messages", 409);
+    store.setGroupUnanswered(id, on);
+    return c.json({ on });
   });
 
   // Try an offline bot again now, rather than at its next automatic attempt.
