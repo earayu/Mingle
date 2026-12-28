@@ -23,12 +23,13 @@ import {
   userShellEnvironment,
 } from "@botiverse/oar";
 import { MingleError } from "../core/errors.ts";
+import { harnessIcon } from "./icons.ts";
 
 export interface HarnessInfo {
   readonly id: string;
   readonly name: string;
   readonly version?: string;
-  /** SVG data URLs of the harness's mark, from OAR's offline brand set. */
+  /** SVG data URLs of the harness's mark: Mingle's own (icons.ts), else OAR's offline brand set. */
   readonly icon?: { readonly light: string; readonly dark: string };
   /** Listed but cannot serve Mingle: what is missing and the next step. */
   readonly disabled?: { readonly code: string; readonly reason: string };
@@ -550,8 +551,9 @@ export function oarHarness(source: RuntimeSource = defaultRuntimes, options: { v
         : (runtime as { vendorVersion?: () => string | undefined }).vendorVersion?.();
     const version = /\d+(?:\.\d+)+/.exec(reported ?? "")?.[0];
     const brand = runtime.brand;
-    const light = brand ? runtimeBrandIcon(brand, "light") : null;
-    const dark = brand ? runtimeBrandIcon(brand, "dark") : null;
+    const own = harnessIcon(id);
+    const light = own?.light ?? (brand ? runtimeBrandIcon(brand, "light") : null);
+    const dark = own?.dark ?? (brand ? runtimeBrandIcon(brand, "dark") : null);
     return {
       id,
       name: brand?.name ?? id,

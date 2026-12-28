@@ -10,6 +10,7 @@ import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { assetURL, releaseVersion, validateRelease } from "../../scripts/releases.ts";
+import { platformMark } from "../../web/src/marks.ts";
 import { copy } from "./copy.mjs";
 import { demo } from "./demo.mjs";
 import { harnesses } from "./harnesses.mjs";
@@ -61,24 +62,16 @@ const installSh = `curl -fsSL ${latest}/install.sh | sh`;
 const installPs = `irm ${latest}/install.ps1 | iex`;
 const fromSource = `git clone ${REPO}.git && cd Mingle\npnpm install && pnpm build\nnode dist/cli/main.js start`;
 
-// The chat apps' marks, taken from the console so the two never drift apart.
-const platformsSource = readFileSync(join(ROOT, "web/src/platforms.tsx"), "utf8");
-const marksSource = platformsSource
-  .slice(platformsSource.indexOf("const marks"), platformsSource.indexOf("export function PlatformIcon"))
-  .replace(/^const marks:[^=]+=/, "return");
-const marks = new Function(marksSource)();
+// The chat apps' marks: the console's own module, so the two never drift apart.
 const chatApps = ["wechat", "wecom", "feishu", "dingtalk", "qq", "slack", "discord", "telegram"];
 const platformOrder = [...chatApps, "github", "imessage"];
 const integrationSet = new Set(integrationOrder);
 const integrationPath = (key, id) => (key === "en" ? `/${id}/` : `/${key}/${id}/`);
 const slugPath = (key, slug) => (key === "en" ? `/${slug}/` : `/${key}/${slug}/`);
-const platformIcon = (id, size = 40) => {
-  const mark = marks[id];
-  const inner = mark.path
-    ? `<svg viewBox="0 0 24 24" width="58%" height="58%" fill="currentColor"><path d="${mark.path}"/></svg>`
-    : `<svg viewBox="${mark.svg.viewBox}" width="62%" height="62%">${mark.svg.body}</svg>`;
-  return `<span class="app-icon" style="--size:${size}px;background:${mark.color}" aria-hidden="true">${inner}</span>`;
-};
+let platformIcons = 0;
+// Each copy gets its own gradient ids (see platformMark).
+const platformIcon = (id, size = 40) =>
+  `<span class="app-icon" style="--size:${size}px" aria-hidden="true">${platformMark(id, `s${++platformIcons}`)}</span>`;
 
 const esc = (s) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 const jsonLd = (data) =>
