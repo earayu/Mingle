@@ -235,6 +235,11 @@ export interface InboundMessage {
   readonly attachments: readonly InboundAttachment[];
   /** Platform id of the message this one quotes or replies to. */
   readonly replyTo?: string;
+  /**
+   * Who sent the message this one replies to, where the platform says so: tells a reply to the owner
+   * even when the bot never saw what it replies to (docs/spec.md 4.2 "替我处理").
+   */
+  readonly replyToSender?: string;
   /** True when the bot was @-mentioned, or the message replies to one the bot sent. */
   readonly addressedToBot: boolean;
   /**

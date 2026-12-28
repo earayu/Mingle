@@ -665,6 +665,30 @@ const en = {
   "groups.threadsFollowText": "Threads in this group use the settings above.",
   "groups.settings": "Group settings",
   "groups.settingsOf": "Settings for {name}",
+  "standIn.title": "Handle mentions of me",
+  "standIn.text":
+    "When someone in the group @-mentions you or replies to you, you get time to answer first; if you don't, {name} handles it.",
+  "standIn.unsupported":
+    "This chat app only sends the bot messages that @-mention it, so it can't see messages to you.",
+  "standIn.wait": "When to step in",
+  "standIn.wait.15000": "15 sec",
+  "standIn.wait.600000": "10 min",
+  "standIn.wait.7200000": "2 h",
+  "standIn.waitText.15000": "Almost at once. Anything you say in the group within 15 seconds means you're on it.",
+  "standIn.waitText.600000":
+    "When you're in a meeting or busy. Answer it within 10 minutes and it stays out; if you speak in the group but not to it, {name} only reminds you privately.",
+  "standIn.waitText.7200000":
+    "A safety net so nothing slips. Answer it within 2 hours and it stays out; if you speak in the group but not to it, {name} only reminds you privately.",
+  "standIn.mode": "How to handle it",
+  "standIn.mode.ask": "Ask me first",
+  "standIn.mode.answer": "Answer if sure",
+  "standIn.modeText.ask":
+    "Stays quiet in the group. {name} tells you privately what was asked, with a suggested reply, and answers in the group once you decide.",
+  "standIn.modeText.answer":
+    "{name} answers in the group for you when it can. What needs your own call it doesn't guess at there; it asks you privately.",
+  "groups.standIn": "Handles mentions of you ({mode} · {wait})",
+  "groups.standIn.ask": "asks first",
+  "groups.standIn.answer": "answers",
   "listen.title": "Hear every message here",
   "listen.on":
     "{name} sees what is said here and speaks up when it has something to add. Uses more of the harness's usage.",
@@ -1605,6 +1629,26 @@ const zh: Record<MessageKey, string> = {
   "groups.threadsFollowText": "群里的话题沿用上面的设置。",
   "groups.settings": "群设置",
   "groups.settingsOf": "{name}的群设置",
+  "standIn.title": "有人 @ 我时替我处理",
+  "standIn.text": "群里有人 @ 你或回复你时，先留时间给你本人；超时未回再由 {name} 处理。",
+  "standIn.unsupported": "这个聊天软件只把 @ 机器人的消息发给它，看不到发给你的消息。",
+  "standIn.wait": "等多久介入",
+  "standIn.wait.15000": "15 秒",
+  "standIn.wait.600000": "10 分钟",
+  "standIn.wait.7200000": "2 小时",
+  "standIn.waitText.15000": "实时接手。15 秒内你在群里说了话，就算你在处理。",
+  "standIn.waitText.600000":
+    "开会忙时介入。10 分钟内你回了这条它就不管；你在群里说了别的却没回它，{name} 只私聊提醒你。",
+  "standIn.waitText.7200000":
+    "超时防漏兜底。2 小时内你回了这条它就不管；你在群里说了别的却没回它，{name} 只私聊提醒你。",
+  "standIn.mode": "怎么处理",
+  "standIn.mode.ask": "先私聊问我",
+  "standIn.mode.answer": "有把握直接回",
+  "standIn.modeText.ask": "不在群里擅自开口；先消化上下文私聊向你汇报并给建议，你在私聊拍板后它再去群里回复。",
+  "standIn.modeText.answer": "能直接解答或代办的在群里替你回复；需要你本人拍板的事不在群里乱答，转私聊问你。",
+  "groups.standIn": "替我处理（{mode} · {wait}）",
+  "groups.standIn.ask": "先私聊",
+  "groups.standIn.answer": "直接回",
   "listen.title": "听群里所有的话",
   "listen.on": "{name} 能看到群里的每条消息，有值得说的才开口。会多用一些额度。",
   "listen.off": "只有 @ {name} 或回复它时，它才回应。",

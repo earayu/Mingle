@@ -14,7 +14,7 @@ import type {
   PermissionId,
   Platform,
 } from "../channels/channel.ts";
-import { LOCAL_OWNER, type LocalChannel, type LocalFile, localChannel } from "../channels/local/local.ts";
+import { LOCAL_CHAT, LOCAL_OWNER, type LocalChannel, type LocalFile, localChannel } from "../channels/local/local.ts";
 import type { Harness, HarnessInfo, HarnessStatus } from "../harness/harness.ts";
 import { checkEnvironment, runCommand } from "../platform/command.ts";
 import { type NetworkProxyController, type ProxyTestResult, testProxyConnection } from "../platform/net.ts";
@@ -46,7 +46,9 @@ import {
   type Handoff,
   type HearPace,
   type Message,
+  type PendingStandIn,
   type Reminder,
+  type StandIn,
   Store,
   type Task,
   type TaskStatus,
@@ -68,7 +70,7 @@ import { coldRebuildFor } from "./cold.ts";
 import { diagnosisPrompt } from "./diagnose.ts";
 import { checkEnvName, checkEnvValue, decodeEnvValue, encodeEnvValue, envRef } from "./env.ts";
 import { MingleError, notFound } from "./errors.ts";
-import { formatHeard, formatReminder, formatUnmuted, renderMessage } from "./format.ts";
+import { formatHeard, formatOwnerBack, formatReminder, formatStandIn, formatUnmuted, renderMessage } from "./format.ts";
 import { checkHandoff, handoffPrompt } from "./handoff.ts";
 import {
   cueIn,
@@ -93,6 +95,17 @@ import type { Paths } from "./paths.ts";
 import { Remotes, type RemoteTransport } from "./remotes.ts";
 import { AgentRuntime, type FailureInfo, type TextTrack } from "./runtime.ts";
 import { nextFire } from "./schedule.ts";
+import {
+  forOwner,
+  ownerSpoke,
+  STAND_IN_FOLLOWING,
+  STAND_IN_FRESH_MS,
+  shortWait,
+  standInMode,
+  threadUnder,
+  validMode,
+  validWait,
+} from "./standin.ts";
 import { BotHops, trigger } from "./trigger.ts";
 
 /** Messages before the one a line works for that its brief carries (docs/spec.md 4.13). */
@@ -319,6 +332,13 @@ export class Mingle {
   /** The agents' lines: tasks worked on in sessions of their own. */
   readonly lines: Lines;
   private reminderTimer: NodeJS.Timeout | undefined;
+  /** Fires the next group mention of an owner that comes due (docs/spec.md 4.2 "替我处理"). */
+  private standInTimer: NodeJS.Timeout | undefined;
+  /**
+   * Mentions on the short wait handed to the agent, by group, until that turn ends: the owner
+   * speaking there meanwhile takes it back.
+   */
+  private readonly standing = new Map<string, { agentId: string; messageId: string; chatId: string; at: number }>();
   private wakeTimer: NodeJS.Timeout | undefined;
   private resuming: Promise<void> | undefined;
   private readonly onboardings = new Map<string, OnboardingSession>();
@@ -528,11 +548,18 @@ export class Mingle {
         this.log(`waiting-messages tick failed: ${(error as Error).message}`);
       }
       try {
+        this.fireStandIns();
+      } catch (error) {
+        this.log(`stand-in tick failed: ${(error as Error).message}`);
+      }
+      try {
         this.tidyMemories();
       } catch (error) {
         this.log(`memory tidy-up tick failed: ${(error as Error).message}`);
       }
     }, tick);
+    // Mentions of an owner waiting from before the restart: the ones due meanwhile go now.
+    this.fireStandIns();
     // Timers do not run while the computer sleeps: a tick that comes far later than due means it
     // slept, and its connections are likely dead without knowing it yet (docs/spec.md 7.1).
     const every = this.options.wakeCheckMs ?? 15_000;
@@ -558,6 +585,7 @@ export class Mingle {
       await Promise.all(this.store.connections().map((connection) => this.reconnect(connection.id)));
       this.fireReminders();
       this.resumeWaiting();
+      this.fireStandIns();
     })().finally(() => {
       this.resuming = undefined;
     });
@@ -574,6 +602,8 @@ export class Mingle {
     for (const op of this.checking.values()) op.controller.abort();
     // Stretches waiting to be heard go with it: their timers must not outlive the store.
     for (const chatId of this.hearing.keys()) this.unhear(chatId);
+    clearTimeout(this.standInTimer);
+    this.standInTimer = undefined;
   }
 
   async stop(): Promise<void> {
@@ -1258,6 +1288,9 @@ export class Mingle {
       awaiting.map((m) => m.id),
       "pause",
     );
+    // Nor what it was to handle for its owner: the owner sees those themselves.
+    this.store.dropStandIns({ agentId: agent.id });
+    for (const [groupId, s] of this.standing) if (s.agentId === agent.id) this.standing.delete(groupId);
     this.log(`${agent.name} paused`);
     return true;
   }
@@ -2116,7 +2149,14 @@ export class Mingle {
         })
         .catch((error) => this.log(`bot brake note failed: ${(error as Error).message}`));
     }
-    if (decision === "background" && !bot && (parent ?? chat).listen) {
+    // The owner speaking in a group answers, or at least saw, what waits there for them.
+    if (owner && group && !edit) this.ownerSpokeIn(group, chat, message, inbound);
+    const standing =
+      decision === "background" &&
+      group !== undefined &&
+      !edit &&
+      this.standInFor(connection, chat, group, contact, owner, bot, message, inbound, quoted);
+    if (decision === "background" && !bot && !standing && (parent ?? chat).listen) {
       this.overhear(connection, chat, parent ?? chat, contact, owner, message);
     }
     if (!triggers || verdict === "drop") return; // Background, or someone the owner refused.
@@ -2211,6 +2251,225 @@ export class Mingle {
       });
     }
     this.runtimes.get(connection.agentId)?.enqueueMessage(message.id);
+  }
+
+  // ------------------------------------------------------------ stand-in
+
+  /**
+   * A group message to the owner, not to the agent (docs/spec.md 4.2 "替我处理"): where the group
+   * has it on, it waits for the owner to answer it first. True when it now waits, so it is not also
+   * heard as part of a stretch.
+   */
+  private standInFor(
+    connection: Connection,
+    chat: Chat,
+    group: Chat,
+    contact: Contact,
+    owner: boolean,
+    bot: boolean,
+    message: Message,
+    inbound: InboundMessage,
+    quoted: Message | undefined,
+  ): boolean {
+    if (!group.standIn.on || owner || this.stopping || this.paused.has(connection.agentId)) return false;
+    if (!this.channel(connection.platform).groupMessages) return false;
+    const isFor = forOwner({
+      ownerId: connection.ownerId,
+      senderId: inbound.sender.id,
+      mentions: (inbound.mentions ?? []).map((m) => m.id),
+      quotedSender: quoted ? (quoted.direction === "in" ? quoted.senderId : null) : (inbound.replyToSender ?? null),
+      addressed: inbound.addressedToBot,
+    });
+    if (!isFor) return false;
+    // Only someone who could put the agent to work there: the group let in, the person not turned away.
+    const verdict = gate({
+      trust: this.channel(connection.platform).trust ?? "public",
+      askAll: this.store.agent(connection.agentId)?.askAll ?? false,
+      isOwner: false,
+      chatKind: chat.kind,
+      contact: contact.access ?? this.linkedAccess(contact),
+      group: group.access,
+    });
+    if (verdict !== "deliver") return false;
+    // Bots that keep at the owner are held to the same brake as bots that keep at the agent.
+    if (bot) {
+      if (this.botHops.hops(chat.id) >= group.botTurnLimit) return false;
+      this.botHops.woke(chat.id);
+    }
+    const waitMs = group.standIn.waitMs;
+    const added = this.store.addStandIn({
+      messageId: message.id,
+      agentId: connection.agentId,
+      groupId: group.id,
+      chatId: chat.id,
+      askerId: inbound.sender.id,
+      waitMs,
+      dueAt: message.createdAt + waitMs,
+    });
+    if (added) {
+      this.log(
+        `${connection.agentId}: ${message.id} in ${chat.id} is for the owner; handled in ${waitMs / 1000}s unless they answer`,
+      );
+      this.armStandIns();
+    }
+    return added;
+  }
+
+  /**
+   * The owner said something in a group: what waits there for them is theirs (called off), or, on
+   * a long wait and about something else, likely missed (then only the owner hears about it). A
+   * short-wait mention already with the agent is taken back.
+   */
+  private ownerSpokeIn(group: Chat, chat: Chat, message: Message, inbound: InboundMessage): void {
+    const mentions = (inbound.mentions ?? []).map((m) => m.id);
+    for (const waiting of this.store.standInsIn(group.id)) {
+      const asked = this.store.message(waiting.messageId);
+      const verdict = ownerSpoke(waiting, {
+        replyTo: message.replyTo,
+        inItsThread:
+          chat.kind === "thread" &&
+          (chat.id === waiting.chatId || threadUnder(chat.platformId, group.platformId, asked?.platformId ?? null)),
+        mentions,
+      });
+      if (verdict === "cancel") {
+        if (this.store.takeStandIn(waiting.messageId))
+          this.log(`${waiting.agentId}: the owner is on ${waiting.messageId}; not handling it`);
+      } else if (!waiting.missed) {
+        this.store.markStandInMissed(waiting.messageId);
+      }
+    }
+    const handed = this.standing.get(group.id);
+    if (!handed) return;
+    this.standing.delete(group.id);
+    // It already answered there: nothing to take back.
+    if (this.store.firstSpokeAt(handed.chatId, handed.at) !== undefined) return;
+    this.runtimes.get(handed.agentId)?.enqueueText(formatOwnerBack(handed.chatId, handed.messageId), { steer: true });
+  }
+
+  /**
+   * Hand the agent every mention of an owner that came due (docs/spec.md 4.2 "替我处理"), drop
+   * those too stale to act on, and set the timer for the next one. Called by its timer, the
+   * reminder tick and on waking, so a sleep or restart only delays it.
+   */
+  fireStandIns(now = Date.now()): void {
+    if (this.stopping) return;
+    for (const due of this.store.dueStandIns(now)) {
+      try {
+        this.fireStandIn(due, now);
+      } catch (error) {
+        this.log(`stand-in ${due.messageId} failed: ${(error as Error).message}`);
+      }
+    }
+    this.armStandIns();
+  }
+
+  private armStandIns(): void {
+    clearTimeout(this.standInTimer);
+    this.standInTimer = undefined;
+    const next = this.store.nextStandInAt();
+    if (next === undefined || this.stopping) return;
+    // Long waits are also caught by the reminder tick; a timer past ~24 days would overflow.
+    const delay = Math.min(Math.max(0, next - Date.now()), 2 ** 31 - 1);
+    this.standInTimer = setTimeout(() => {
+      this.standInTimer = undefined;
+      try {
+        this.fireStandIns();
+      } catch (error) {
+        this.log(`stand-in timer failed: ${(error as Error).message}`);
+      }
+    }, delay);
+    this.standInTimer.unref?.();
+  }
+
+  private fireStandIn(due: PendingStandIn, now: number): void {
+    // Taken first: whatever happens next, it is handled at most once.
+    if (!this.store.takeStandIn(due.messageId)) return;
+    const message = this.store.message(due.messageId);
+    const chat = this.store.chat(due.chatId);
+    const group = this.store.chat(due.groupId);
+    const connection = chat && this.store.connection(chat.connectionId);
+    const runtime = this.runtimes.get(due.agentId);
+    if (!message || !chat || !group?.standIn.on || !connection?.ownerId || !runtime || this.paused.has(due.agentId))
+      return;
+    if (now - message.createdAt > STAND_IN_FRESH_MS) {
+      this.log(`${due.agentId}: ${message.id} for the owner is over a day old; let go`);
+      return;
+    }
+    const following = this.store.messagesAfter(chat.id, message, STAND_IN_FOLLOWING);
+    const owner = this.store.contactByPlatformId(connection.id, connection.ownerId);
+    const mode = standInMode(group.standIn.mode, due.missed);
+    runtime.enqueueText(
+      formatStandIn(this.store, {
+        message,
+        chat,
+        ownerName: owner ? contactName(owner) : null,
+        waitMs: due.waitMs,
+        mode,
+        missed: due.missed,
+        following,
+        omitted: Math.max(0, this.store.countAfter(chat.id, message) - following.length),
+        ownerTo: this.ownerTo(connection, due.agentId),
+      }),
+      {
+        track: {
+          delivered: () => {},
+          ended: () => {
+            if (this.standing.get(group.id)?.messageId === message.id) this.standing.delete(group.id);
+          },
+        },
+      },
+    );
+    if (shortWait(due.waitMs))
+      this.standing.set(group.id, { agentId: due.agentId, messageId: message.id, chatId: chat.id, at: now });
+    this.log(`${due.agentId}: handling ${message.id} for the owner (${due.missed ? "missed, " : ""}${mode})`);
+  }
+
+  /**
+   * Where the agent reaches the bot's owner privately: their direct chat with the bot; else their
+   * contact, where the bot can open one; else the owner's private chat in the console.
+   */
+  private ownerTo(connection: Connection, agentId: string): string {
+    const ownerId = connection.ownerId as string;
+    const dm = this.store.directChatWith(connection.id, ownerId) ?? this.store.directChat(connection.id, ownerId);
+    if (dm) return dm.id;
+    const contact = this.store.contactByPlatformId(connection.id, ownerId);
+    if (contact && this.live.get(connection.id)?.messageUser) return contact.id;
+    const local = this.ensureLocalChat(agentId);
+    return (
+      this.localChatOf(agentId) ??
+      this.store.upsertChat({ connectionId: local.id, platformId: LOCAL_CHAT, kind: "dm", peerId: LOCAL_OWNER })
+    ).id;
+  }
+
+  /**
+   * The owner sets whether the agent handles what @-mentions them in a group, how long it waits for
+   * them first and how (docs/spec.md 4.2 "替我处理"). Only where the chat app sends the bot every
+   * group message. Turning it off drops what waits there.
+   */
+  setStandIn(idOrSlug: string, chatId: string, patch: Partial<StandIn>): StandIn {
+    const agent = this.agent(idOrSlug);
+    const chat = this.store.agentChat(agent.id, chatId);
+    if (chat?.kind !== "group") throw notFound("chat", chatId);
+    const connection = this.store.connection(chat.connectionId);
+    if (!(connection && this.channel(connection.platform).groupMessages)) {
+      throw new MingleError("listen_unsupported", "this chat app only sends the bot what @-mentions it", 409);
+    }
+    if (patch.waitMs !== undefined && !validWait(patch.waitMs))
+      throw new MingleError("stand_in_invalid", "pick a wait of 15000, 600000 or 7200000 ms");
+    if (patch.mode !== undefined && !validMode(patch.mode))
+      throw new MingleError("stand_in_invalid", 'pick "ask" or "answer" as mode');
+    const next: StandIn = { ...chat.standIn, ...patch };
+    if (next.on && chat.access === null) this.setAccess(agent.id, { chat: chat.id }, "allowed");
+    this.store.setChatStandIn(chat.id, next);
+    if (!next.on) {
+      this.store.dropStandIns({ groupId: chat.id });
+      this.standing.delete(chat.id);
+    }
+    this.armStandIns();
+    this.log(
+      `${agent.name}: owner set ${chat.id} to handle mentions of them ${next.on ? `(${next.mode}, ${next.waitMs / 1000}s)` : "off"}`,
+    );
+    return next;
   }
 
   /**
@@ -2484,7 +2743,10 @@ export class Mingle {
     // starts after the previous hand-over, and an @ or reply to it drops the stretch.)
     const from = stretch.from;
     // Those in a conversation with the agent are never the ones left out.
-    const messages = this.store.backgroundFor(chat.id, from, stretch.engaged, HEAR_MESSAGES);
+    // A mention of the owner waiting for them is not the agent's yet (docs/spec.md 4.2 "替我处理").
+    const messages = this.store
+      .backgroundFor(chat.id, from, stretch.engaged, HEAR_MESSAGES)
+      .filter((m) => !this.store.standIn(m.id));
     const omitted = messages.length < HEAR_MESSAGES ? 0 : this.store.backgroundCount(chat.id, from) - messages.length;
     // The agent spoke after all of it, or only bots are left: nothing new from a person.
     const person = messages.some(

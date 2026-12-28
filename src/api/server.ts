@@ -1078,6 +1078,13 @@ export function createApi(mingle: Mingle): Hono<Env> {
             : null,
         // A group that hears everything: the pace the agent set, or the slowing in force.
         hearing: v.chat.kind === "group" && v.chat.listen ? mingle.hearingView(v.chat) : null,
+        // A group: whether the agent handles what @s the owner there; null where it cannot.
+        standIn:
+          v.chat.kind === "group" && mingle.hasChannel(v.platform) && mingle.channel(v.platform).groupMessages
+            ? v.chat.standIn
+            : v.chat.kind === "group"
+              ? null
+              : undefined,
         groupProgress:
           v.chat.kind === "group" && mingle.liveConnection(v.chat.connectionId)?.startLive
             ? v.chat.groupProgress
@@ -1110,6 +1117,8 @@ export function createApi(mingle: Mingle): Hono<Env> {
             // As in the conversations: null where the chat app only sends the bot what @s it.
             listen: settable ? chat.listen : null,
             hearing: settable && chat.listen ? mingle.hearingView(chat) : null,
+            // Handling what @s the owner there (docs/spec.md 4.2): null where the chat app cannot.
+            standIn: settable ? chat.standIn : null,
             botTurnLimit: chat.botTurnLimit,
             // As in the conversations: only where the bot is connected and can show progress.
             groupProgress: mingle.liveConnection(chat.connectionId)?.startLive ? chat.groupProgress : undefined,
@@ -1273,6 +1282,24 @@ export function createApi(mingle: Mingle): Hono<Env> {
       throw new MingleError("listen_invalid", 'send { "listen": true } or { "listen": false }');
     mingle.setListen(c.req.param("id"), c.req.param("chatId"), listen);
     return c.json({ listen });
+  });
+
+  /**
+   * The owner sets whether the agent handles what @-mentions them in a group (docs/spec.md 4.2
+   * "替我处理"): `{ "on": true, "waitMs": 15000 | 600000 | 7200000, "mode": "ask" | "answer" }`,
+   * each optional. Answers the group's setting as it now is.
+   */
+  app.put("/v1/admin/agents/:id/chats/:chatId/stand-in", async (c) => {
+    const { on, waitMs, mode } = objectBody(await c.req.json<unknown>().catch(() => null));
+    if (on !== undefined && typeof on !== "boolean")
+      throw new MingleError("stand_in_invalid", 'send { "on": true } or { "on": false }');
+    return c.json(
+      mingle.setStandIn(c.req.param("id"), c.req.param("chatId"), {
+        ...(on !== undefined ? { on } : {}),
+        ...(waitMs !== undefined ? { waitMs: waitMs as number } : {}),
+        ...(mode !== undefined ? { mode: mode as "ask" | "answer" } : {}),
+      }),
+    );
   });
 
   app.put("/v1/admin/agents/:id/chats/:chatId/group-progress", async (c) => {

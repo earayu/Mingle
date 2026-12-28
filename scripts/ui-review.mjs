@@ -141,6 +141,8 @@ try {
     now,
     now,
   );
+  // Handles mentions of the owner (docs/spec.md 4.2 "替我处理"): on, with the long labels showing.
+  insert("UPDATE chats SET stand_in = 1, stand_in_wait_ms = 600000, stand_in_mode = 'answer' WHERE id = 'c1'");
   insert(
     "INSERT INTO chats (id, connection_id, platform_id, kind, name, created_at, updated_at) VALUES ('c2','n1','7','dm','Zhang San',?,?)",
     now,
@@ -420,6 +422,13 @@ try {
   );
   insert(
     "INSERT INTO chats (id, connection_id, platform_id, kind, created_at, updated_at) VALUES ('c9','n11','her@im.wechat','dm',?,?)",
+    now,
+    now,
+  );
+  // A WeChat group: the app sends the bot only what @s it, so handling mentions of the owner is greyed out.
+  insert(
+    "INSERT INTO chats (id, connection_id, platform_id, kind, name, access, created_at, updated_at) VALUES ('c20','n11','g1@chatroom','group','家里人 · 周末一起去爬山吃饭的那个群',?,?,?)",
+    "allowed",
     now,
     now,
   );

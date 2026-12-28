@@ -368,6 +368,8 @@ export interface Conversation {
   hearing: Hearing | null;
   /** Available for connected group chats that support live replies. */
   groupProgress?: boolean;
+  /** A group: whether the agent handles what @s the owner there; null where it cannot, absent on older hosts. */
+  standIn?: StandIn | null;
   latestAt: number;
   /** Older messages not shown; read them with `cursor` as `before`. */
   earlier: number;
@@ -388,7 +390,20 @@ export interface GroupView {
   botTurnLimit?: number;
   /** Whether it shows temporary progress messages; only where the bot is connected and can. */
   groupProgress?: boolean;
+  /** Whether it handles what @s the owner there (docs/spec.md 4.2); null where it cannot, absent on older hosts. */
+  standIn?: StandIn | null;
   latestAt: number | null;
+}
+
+/** How the agent handles a group message to the owner the owner leaves unanswered (docs/spec.md 4.2). */
+export type StandInMode = "ask" | "answer";
+export const STAND_IN_WAITS = [15_000, 600_000, 7_200_000] as const;
+export type StandInWait = (typeof STAND_IN_WAITS)[number];
+
+export interface StandIn {
+  on: boolean;
+  waitMs: number;
+  mode: StandInMode;
 }
 
 export interface Harness {
@@ -639,6 +654,8 @@ export const api = {
     call<{ listen: boolean }>("PUT", `/v1/admin/agents/${id}/chats/${chatId}/listen`, { listen }),
   resetHearing: (id: string, chatId: string) =>
     call<Hearing>("DELETE", `/v1/admin/agents/${id}/chats/${chatId}/hearing`),
+  setStandIn: (id: string, chatId: string, patch: Partial<StandIn>) =>
+    call<StandIn>("PUT", `/v1/admin/agents/${id}/chats/${chatId}/stand-in`, patch),
   setGroupProgress: (id: string, chatId: string, on: boolean) =>
     call<{ on: boolean }>("PUT", `/v1/admin/agents/${id}/chats/${chatId}/group-progress`, { on }),
   setHearTier: (id: string, chatId: string, tier: HearTier | null) =>

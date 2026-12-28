@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import {
   type AgentView,
   api,
@@ -8,6 +8,10 @@ import {
   type HearingSettings,
   type HearTier,
   hearingSettings,
+  STAND_IN_WAITS,
+  type StandIn,
+  type StandInMode,
+  type StandInWait,
 } from "./api.ts";
 import { ChevronIcon } from "./ChatApps.tsx";
 import { errorText, type MessageKey, type Translate, useI18n } from "./i18n.ts";
@@ -44,6 +48,7 @@ export function groupsFrom(conversations: Conversation[] | null): GroupView[] {
         hearing: c.hearing,
         ...(c.botTurnLimit !== undefined ? { botTurnLimit: c.botTurnLimit } : {}),
         ...(c.groupProgress !== undefined ? { groupProgress: c.groupProgress } : {}),
+        ...(c.standIn !== undefined ? { standIn: c.standIn } : {}),
         latestAt: c.latestAt,
       }),
     );
@@ -140,9 +145,17 @@ export function GroupList({
 export function groupSummary(
   t: Translate,
   agent: AgentView,
-  g: Pick<GroupView, "listen" | "hearing" | "botTurnLimit" | "groupProgress">,
+  g: Pick<GroupView, "listen" | "hearing" | "botTurnLimit" | "groupProgress" | "standIn">,
 ) {
   const parts = [t(g.listen ? "groups.hearsAll" : "groups.atOnly")];
+  if (g.standIn?.on) {
+    parts.push(
+      t("groups.standIn", {
+        mode: t(`groups.standIn.${g.standIn.mode}`),
+        wait: t(`standIn.wait.${waitOf(g.standIn.waitMs)}`),
+      }),
+    );
+  }
   const hearing = g.listen ? g.hearing : null;
   if (hearing?.pace === "muted") parts.push(t("groups.muted", { name: agent.name }));
   else if (hearing?.pace === "every") parts.push(t("groups.every", { duration: duration(t, hearing.everyMs ?? 0) }));
@@ -212,6 +225,9 @@ export function GroupPage({
       <Section title={t("groups.listening")}>
         {group.listen === null ? (
           <Group>
+            {group.standIn !== undefined ? (
+              <StandInRows key={`s-${group.chat.id}`} agent={agent} chatId={group.chat.id} standIn={group.standIn} />
+            ) : null}
             <GroupRow>
               <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <span>{t("groups.atOnly")}</span>
@@ -222,7 +238,17 @@ export function GroupPage({
             </GroupRow>
           </Group>
         ) : (
-          <HearingSettingsGroup key={group.chat.id} agent={agent} group={group} onChanged={onChanged} />
+          <HearingSettingsGroup
+            key={group.chat.id}
+            agent={agent}
+            group={group}
+            onChanged={onChanged}
+            lead={
+              group.standIn !== undefined ? (
+                <StandInRows key={`s-${group.chat.id}`} agent={agent} chatId={group.chat.id} standIn={group.standIn} />
+              ) : null
+            }
+          />
         )}
       </Section>
       {group.groupProgress !== undefined || group.botTurnLimit !== undefined ? (
@@ -265,10 +291,13 @@ function HearingSettingsGroup({
   agent,
   group,
   onChanged,
+  lead,
 }: {
   agent: AgentView;
   group: GroupView;
   onChanged: () => Promise<void> | void;
+  /** Rows that come first in the card: handling mentions of the owner. */
+  lead?: ReactNode;
 }) {
   const { t } = useI18n();
   const chatId = group.chat.id;
@@ -310,6 +339,7 @@ function HearingSettingsGroup({
   return (
     <>
       <Group>
+        {lead}
         <GroupRow>
           <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3">
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -370,6 +400,103 @@ function HearingSettingsGroup({
         ) : null}
       </Group>
       {failure ? <p className="-mt-1 px-1 text-caption text-red">{failure}</p> : null}
+    </>
+  );
+}
+
+/** The wait the owner picked, as one of the offered ones (an unknown one reads as the nearest). */
+function waitOf(ms: number): StandInWait {
+  return STAND_IN_WAITS.reduce((best, w) => (Math.abs(w - ms) < Math.abs(best - ms) ? w : best));
+}
+
+/**
+ * Whether the agent handles what @-mentions the owner here (docs/spec.md 4.2 "替我处理"): the switch,
+ * and once on, how long it leaves the owner and how it handles it. Greyed out where the chat app only
+ * sends the bot what @s it.
+ */
+function StandInRows({ agent, chatId, standIn }: { agent: AgentView; chatId: string; standIn: StandIn | null }) {
+  const { t } = useI18n();
+  const [value, setValue] = useState<StandIn | null>(standIn);
+  const [saving, setSaving] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  // A read that brings another answer wins once nothing is saving.
+  useEffect(() => {
+    if (!saving) setValue(standIn);
+  }, [standIn, saving]);
+  const save = async (patch: Partial<StandIn>) => {
+    if (!value || saving) return;
+    const before = value;
+    setValue({ ...value, ...patch });
+    setSaving(true);
+    setFailure(null);
+    try {
+      setValue(await api.setStandIn(agent.id, chatId, patch));
+    } catch (error) {
+      setValue(before);
+      setFailure(errorText(t, error));
+    } finally {
+      setSaving(false);
+    }
+  };
+  const on = Boolean(value?.on);
+  const wait = waitOf(value?.waitMs ?? STAND_IN_WAITS[0]);
+  const mode: StandInMode = value?.mode ?? "ask";
+  return (
+    <>
+      <GroupRow className={value ? "flex-wrap" : "flex-wrap opacity-60"}>
+        <label className={`flex min-w-0 flex-1 items-center gap-3 ${value ? "cursor-pointer" : ""}`}>
+          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <span>{t("standIn.title")}</span>
+            <span className="text-small text-ink2">
+              {value ? t("standIn.text", { name: agent.name }) : t("standIn.unsupported")}
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            className="size-4 shrink-0 accent-[var(--accent-btn)]"
+            checked={on}
+            disabled={!value || saving}
+            onChange={(e) => void save({ on: e.target.checked })}
+          />
+        </label>
+        {failure ? (
+          <p role="alert" className="w-full text-caption text-red">
+            {failure}
+          </p>
+        ) : null}
+      </GroupRow>
+      {on ? (
+        <GroupRow className="flex-wrap gap-y-2">
+          <span className="flex min-w-0 flex-1 basis-56 flex-col gap-0.5">
+            <span>{t("standIn.wait")}</span>
+            <span className="text-small text-ink2">{t(`standIn.waitText.${wait}`, { name: agent.name })}</span>
+          </span>
+          <Segmented
+            label={t("standIn.wait")}
+            value={String(wait)}
+            options={STAND_IN_WAITS.map((w) => ({ value: String(w), label: t(`standIn.wait.${w}`) }))}
+            onChange={(next) => {
+              if (Number(next) !== wait) void save({ waitMs: Number(next) });
+            }}
+          />
+        </GroupRow>
+      ) : null}
+      {on ? (
+        <GroupRow className="flex-wrap gap-y-2">
+          <span className="flex min-w-0 flex-1 basis-56 flex-col gap-0.5">
+            <span>{t("standIn.mode")}</span>
+            <span className="text-small text-ink2">{t(`standIn.modeText.${mode}`, { name: agent.name })}</span>
+          </span>
+          <Segmented
+            label={t("standIn.mode")}
+            value={mode}
+            options={(["ask", "answer"] as const).map((m) => ({ value: m, label: t(`standIn.mode.${m}`) }))}
+            onChange={(next) => {
+              if (next !== mode) void save({ mode: next });
+            }}
+          />
+        </GroupRow>
+      ) : null}
     </>
   );
 }

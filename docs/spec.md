@@ -225,6 +225,32 @@ erDiagram
   - **默认节奏也会自己放慢。** 留在默认节奏时，Agent 连续 3 段（`HEAR_BACKOFF_AFTER`）都没在这里说话，之后每段间隔翻倍（4、8、16 分钟……），最多 30 分钟（`HEAR_BACKOFF_MAX_MS`）。它在这里说话、有人 @ 它或回复它、owner 在群里说话，立刻回到 2 分钟。按"它答不答"而不按群里的语速放慢：热闹但它在参与的群不该被拖慢。计数在内存里，重启清零。只是晚一点，不会丢：一段从它上次说话之后取。
   - **看得见。** `[mingle] Heard in` 那一行提示可以用 `chat hear` 调低；`chat info` 写出当前节奏。群设置页在开关下面多一行：Agent 静音了写"Alex 暂时不看这个群，有人 @ 它或回复它时恢复"，设了间隔写"Alex 设为最多每 1 小时看一次"，后面是"恢复默认"（`DELETE /v1/admin/agents/:id/chats/:chatId/hearing`）；默认节奏放慢了写"Alex 最近几次都没开口，现在大约每 8 分钟看一次"，不给按钮。群设置页在开关下面还有两行。"在聊时回得多快"：省 / 均衡 / 快的分段控件，下面一句写这一档最多攒几次快速查看、每小时补几次，并说明它看了没开口才用掉一次（不承诺多快回答：那取决于 harness 一轮的耗时）；用的是按人数的默认档时，加一句"这个群人不多 / 人多，默认用这一档"。"群里怎么叫它"：Agent 名不能删，别名可以原地添加和删除，满 8 个时不再显示"添加"。节奏是默认、也没放慢时，最后一行写现在的状态：正在和谁聊（绿点，"正在和李雷聊"，不承诺一定接话），或者"在旁听，大约每 2 分钟看一次。有人叫它就接上"。群列表接口（`GET /v1/admin/agents/:id/groups`）列出 Agent 所在的每个群，冷群也在，被拒绝的群不列：`chat`、`platform`、`connection`、`listen`（平台不能设时为 null）、`hearing`（开着时）、`botTurnLimit`、`groupProgress`（机器人在线且平台能显示进度时才有）、`latestAt`；SSH 主机上是 0.4.26 及更早的 Mingle 时没有这个接口，控制台退回到最近活动里的群。动态接口和群列表接口每个群都带 `hearing`（`pace`、`everyMs`、`slowedMs`、`tier`、`defaultTier`、`live`、`aliases`），`chat info` 也写出档位和别名（SSH 主机上是 0.4.6 及更早的 Mingle 时没有这几个字段，控制台只显示开关和节奏），Agent 接口是 `PUT /v1/agent/chats/:id/hearing`。关掉开关时 Agent 设的节奏一并清掉。
 
+**替我处理：有人 @ owner 时（MING-288）。** owner 希望 Agent 在群里当自己的"身外化身"：有人 `@` owner 或回复 owner 时，先留时间给 owner 本人，超时没回再交给 Agent，按群设定的分寸处理。Mingle 本来就是一个 Agent、所有群和私聊共用一个长期会话，所以"消化群上下文 → 私聊向 owner 汇报并给建议 → owner 在私聊拍板 → `message reply <原群消息>`"全部复用现有会话和 CLI，不加草稿表、审批卡片或新命令。平台只做三件事：按群识别 `@owner / 回复 owner` 的持久化延迟触发、注入对应分寸的提示头、群设置页的开关。
+- **按群设置，默认关。** "设置 → 群聊"打开一个群，"听消息"卡片第一行"有人 @ 我时替我处理"，与"听群里所有的话"并列、互相独立：全群旁听关着也能开（底层照收群事件，本机过滤，平时不花额度）。开启后多两行分段按钮：等多久介入（15 秒 / 10 分钟 / 2 小时，默认 15 秒）和怎么处理（先私聊问我 / 有把握直接回，默认先私聊问我）。`PUT /v1/admin/agents/:id/chats/:chatId/stand-in`，`{ on?, waitMs?, mode? }`，`waitMs` 只收这三档，`mode` 为 `ask` 或 `answer`（`stand_in_invalid`），存为 `chats.stand_in / stand_in_wait_ms / stand_in_mode`（迁移 041）。打开时还没决定的群视为 owner 放行（4.7），和打开"听群里所有的话"一样。群列表每行的副标题写出"替我处理（先私聊 · 15 秒）"。话题沿用所属群的设置。
+- **只在 `Channel.groupMessages` 的平台可用**（飞书、Slack、Discord、Telegram）。其他平台的开关置灰，说明"只把 @ 机器人的消息发给它，看不到发给你的消息"，API 返回 `listen_unsupported`。认出 owner 靠 `inbound.mentions` 里的平台 ID 和被回复消息的发送者：飞书、Slack、Discord 本来就给 `mentions`；Telegram 补上了 `text_mention`（带 user id）和 `@username`（适配器从见过的发言人学到 username → id，没见过的 username 不算，owner 认领时已在私聊说过话），以及 `InboundMessage.replyToSender`（`reply_to_message.from.id`，机器人没见过被回复的那条也能认出）。话题挂在某条消息下时（Slack、飞书的 `群:根消息`，Discord 以起始消息 ID 为话题 ID），owner 在那个话题里说话算回应了那条。
+- **什么算"给 owner 的"**：连接绑了 `owner_id`（没绑不触发）；群消息 `@` 了 owner 的 ID，或回复了 owner 发的消息。排除：owner 自己发的；同时 `@` 了 Agent 或回复 Agent 的（照常唤醒，不走这条）；`@全体成员 / @all / @here` 这类广播（不带个人 ID）；4.7 门禁不放行的人和群。其他机器人 `@` owner 也算，但同样受该群机器人连续唤醒上限熔断。等着的那条不进"听群里所有的话"的段落，免得 Agent 在 owner 的等待期内抢答。
+- **持久化调度（`stand_ins` 表，迁移 041）**：一条记录对应一条群消息，存群、聊天（群或话题）、提问人、当时的等待档位、`due_at` 和 `missed`。Mingle 用一个定时器等最早的 `due_at`，提醒的 10 秒心跳、睡眠唤醒和启动时也各扫一遍，所以重启、休眠只会推迟不会丢。状态流转：
+
+```mermaid
+stateDiagram-v2
+  [*] --> waiting: 有人 @ owner 或回复 owner
+  waiting --> [*]: owner 回应了（取消）
+  waiting --> missed: 长档位，owner 在群里说了别的
+  waiting --> handed: 到点
+  missed --> handed: 到点（只私聊提醒）
+  waiting --> [*]: 关掉开关 / 暂停 Agent / 删连接或群 / 到点时已超过 24 小时
+  missed --> [*]: 同上
+  handed --> [*]: 交给 Agent 后即删除
+```
+
+  - **15 秒档**：等待期内 owner 在这个群（含话题）说任何话都算在处理，取消。已经交给 Agent、这一轮还没结束、Agent 还没在那里发言时 owner 说了话，Mingle 往这一轮插一句"主人自己说话了，这条归他，别在群里替他答"。
+  - **10 分钟 / 2 小时档**：owner 引用回复了这条、在它的话题里说了话、或 `@` 了提问人，算处理了，取消；owner 在群里说了别的却没回这条（被刷屏漏看），记 `missed`，到点时**强制按"先私聊问我"**，并告诉 Agent 主人在群里活跃但可能漏看了，只私聊提醒，绝不替刚发过言的主人在群里抢答。
+  - **保鲜**：到点时距原消息超过 24 小时（长时间离线或暂停）就作废，记一行日志。关掉开关、暂停 Agent 时删掉等着的记录；删连接、删群、删 Agent 随外键级联删除。
+- **到点交给 Agent**：作为一条输入（不是入站消息），开头是 `[mingle] For your owner in c12:`，按模式写明怎么做，然后是原消息（带消息头，可以直接 `message reply`），再是这条之后该群或话题里的后续消息（最新 30 条，超出写明总数）。提示要求先读后续进展：已被别人解答或已翻篇就什么都不发，群里和私聊都不发。还给出私聊 owner 用的 `--to`：同一连接上和 owner 的私聊；没有时用 owner 的联系人 ID（平台能主动开私聊时）；都不行（如 Telegram 机器人不能先开口）就用控制台的内置私聊（6.9）。
+  - **先私聊问我**：不在群里开口，私聊向 owner 汇报谁问了什么、相关上下文和建议回复，owner 拍板后 `message reply` 回原群。
+  - **有把握直接回**：能直接解答或代办的在群里回；需要 owner 本人拍板的（承诺、观点、钱、只有本人知道的事）不在群里乱答，转私聊问。
+- **思考时隐身，不算没回复**：原消息照常存为背景（`ignored`），不开实时回复（LiveReply）、不加 👀 表情回执、不进"需要你处理"、不触发"没有回复"的提醒。Agent 最后在群里没说话（静默或只私聊了 owner）是正常结局。
+
 **机器人之间（MING-80）。** 群里常有别的机器人：CI 通知、部署机器人、别人家的 Agent，也可能是本机的另一个 Agent。以前核心直接丢掉所有机器人的消息，结果是 Agent 看不到"刚才部署机器人报的错"，两个 Agent 也没法协作；而 GitHub 上 Agent 用的是普通用户账号，这一刀又切不到，两个 Agent 互相 @ 会没完没了。现在的规则，从轻到重：
 
 1. **其他机器人的话存为背景，不触发。** 和群里没 @ 它的消息一样，状态 `ignored`，`message read`、`message search` 都能看到，来源行带 `bot` 标记，计入 `unseen`。
@@ -1109,6 +1135,7 @@ flowchart TD
 | `reminders` | 所属 Agent、内容、触发规则、下次触发时间 |
 | `agent_env` | 所属 Agent、变量名、更新时间。值不在这里，在凭据存储里（4.9） |
 | `handoffs` | 所属 Agent、正文、来源（命令 / 粘贴）、状态（`waiting` / `delivered`）、时间（4.12） |
+| `stand_ins` | 等 owner 先回的群消息（4.2"替我处理"）：所属 Agent、群和话题、提问人、等待档位、到点时间、owner 是否可能漏看 |
 | `proxy_settings` | 全局出站网络代理设置（单行）：模式（`system` / `manual` / `off`）、不含鉴权的手动代理地址、是否存有鉴权、绕过列表、是否透传给 harness（9.1） |
 
 `messages` 上建 FTS5 全文索引供 `mingle message search` 使用，分词器用 `trigram`，中文和英文都能搜（已实测）。三个字符以下的关键词退到 `LIKE`。
@@ -1350,6 +1377,7 @@ docs/             文档
 | 同时做几件事（MING-120） | 完成（2026-11-19）：见 4.13，替代 v0.4.0 的团队（已删除，迁移 027）。`src/core/lines.ts`（每件事一个会话、最多 3 条、排队、恢复或重开、`/stop`、暂停、重启）、线的令牌和 API 层的范围检查、追问按回复链和话题路由、`task run` / `tell` / `done`、前台和线的两段指南、控制台的"在做 N 件事"、任务行和对话里的小字。测试覆盖并行时前台照常回答、线回到原消息下、追问交给线、总结随下一次输入交给前台、越界被拒、最多 3 条和排队、`/stop`、停下一件、重启接着做、迁移 026 |
 | 群聊在聊时跟上（MING-134） | 完成（2026-11-20）：见 4.2"在聊时跟上"和 RFC 0001。`src/core/hearing.ts`（按人算参与度、快速通道 / steer / 随下一段 / 默认节奏、两层令牌桶），迁移 031（`chats.hear_tier`）、032（`chats.aliases`），runtime 的 steer 和 `handling()`，在聊时的提示语，档位和别名的 API、`chat alias`、控制台三行。测试覆盖：白花轮数上限的性质测试、同一人跨线程不透支、改档位立刻约束已在等的段、插进正在跑的一轮和补交、别名命中走快速通道、回上一段时别人说的话不丢、JSON null 请求返回 400。真机未测 |
 | 更多 harness、审批转发 | 未开始 |
+| 替我处理 @ owner 的消息（MING-288） | 完成：见 4.2"替我处理"。迁移 041 的 `chats.stand_in*` 和 `stand_ins`、`PUT …/chats/:chatId/stand-in`、群设置页"听消息"第一行、Telegram 补 `inbound.mentions` 和 `replyToSender`。测试覆盖 15 秒档 owner 发言取消、长档位"回了这条取消 / 聊别的降级为只私聊提醒"、带后续群聊、不打表情不开进度卡不计未回复、重启后照常到点、超过 24 小时作废。真实 harness 拿到提示后的分寸待真机验证 |
 
 ## 12. 验证记录
 
