@@ -94,7 +94,13 @@ flowchart LR
 
 ## 反馈
 
-欢迎提 [issue](https://github.com/earayu/Mingle/issues)，中英文都可以。报 bug 时请附上版本、系统、harness、聊天软件，以及 `mingle log` 里的相关几行。目前暂不接受 PR。安全问题请[私下报告](https://github.com/earayu/Mingle/security/advisories/new)，不要发在公开 issue 里。其他事情可以写信到 [earayu@gmail.com](mailto:earayu@gmail.com)。
+欢迎提 [issue](https://github.com/earayu/Mingle/issues)，中英文都可以。报 bug 时请附上版本、系统、harness、聊天软件，以及 `mingle log` 里的相关几行。也欢迎小而聚焦的 PR；较大的改动或新功能，请先开 issue 商量方向。安全问题请[私下报告](https://github.com/earayu/Mingle/security/advisories/new)，不要发在公开 issue 里。其他事情可以写信到 [earayu@gmail.com](mailto:earayu@gmail.com)。
+
+## 致谢
+
+感谢每一位通过提交清晰的 issue 反馈或代码 PR 帮助改进 Mingle 的社区贡献者。每项贡献都在[更新日志](CHANGELOG.md)中署名。
+
+[@gerayking](https://github.com/gerayking), [@jaufey](https://github.com/jaufey), [@junmanyu](https://github.com/junmanyu), [@khalildai](https://github.com/khalildai), [@leon-ape](https://github.com/leon-ape), [@little-huang](https://github.com/little-huang), [@lukaaas176](https://github.com/lukaaas176), [@lytoome168-crypto](https://github.com/lytoome168-crypto), [@newborn22](https://github.com/newborn22), [@ninehills](https://github.com/ninehills), [@realzyy](https://github.com/realzyy), [@starash07](https://github.com/starash07), [@versun](https://github.com/versun), [@xclimbing](https://github.com/xclimbing), [@zengdewei](https://github.com/zengdewei)
 
 ## 许可证
 

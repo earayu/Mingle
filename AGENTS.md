@@ -96,6 +96,12 @@ docs/           文档
 - 设计文档用中文；代码、标识符、注释、提交信息、CLI 输出、`src/cli/manual.md`、`README.md` 用英文。
 - 提交前确认不包含任何凭据、token 或个人数据。
 
+## 社区贡献致谢
+
+- 合并外部 PR 时保留原作者的 Git author 署名；需要改写或压缩提交时，用 `Co-authored-by: Name <email>` 把原作者留下，不要抹掉。
+- 合入外部 PR，或修复、采纳了外部有效 issue（给出了复现、定位线索，或直接推动了这项改动）时，在 `CHANGELOG.md` 对应条目末尾写 `(#编号, thanks @handle)`；issue 报告者和 PR 作者都有时写 `(#issue, #pr, thanks @a, @b)`。维护者本人、bot、撤回或没有有效信息的 issue 不写。
+- 首次出现的贡献者同时加进 `README.md` 与 `README_CN.md` 的 Acknowledgments / 致谢名单，按字母序。
+
 ## 命令
 
 ```sh
