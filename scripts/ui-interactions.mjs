@@ -62,6 +62,9 @@ const LOCALES = {
     groupListening: "Listening",
     groupTier: "Keeping up in a conversation",
     groupBotTurns: "Consecutive bot turns",
+    standIn: "Handle mentions of me",
+    standInWait: "When to step in",
+    standInUnsupported: "can't see messages to you",
     handoffFeed: "You handed Alex a handoff",
     paused: "Paused",
     pausedCard: "is paused",
@@ -137,6 +140,9 @@ const LOCALES = {
     groupListening: "听消息",
     groupTier: "在聊时回得多快",
     groupBotTurns: "机器人连续唤醒上限",
+    standIn: "有人 @ 我时替我处理",
+    standInWait: "等多久介入",
+    standInUnsupported: "看不到发给你的消息",
     handoffFeed: "你交给 Alex 一份交接",
     paused: "已暂停",
     pausedCard: "已暂停",
@@ -594,6 +600,15 @@ export async function reviewInteractions({
       );
       assert(await call(pageFits), "group page overflows horizontally");
       await shot(`${localeName}-${width}-group-page`);
+      // Handling mentions of the owner (docs/spec.md 4.2): on in this group, with its two rows.
+      assert(
+        await call(
+          (title, wait) => document.body.textContent.includes(title) && document.body.textContent.includes(wait),
+          labels.standIn,
+          labels.standInWait,
+        ),
+        "stand-in switch or its rows missing",
+      );
       await clickEl(await until("back button", backCenter, labels.settings));
       const row = await until("group rows", groupRowCenter);
       await shot(`${localeName}-${width}-settings-groups`);
@@ -604,6 +619,35 @@ export async function reviewInteractions({
         document.activeElement?.id?.startsWith("group-") ? document.activeElement.id : null,
       );
       assert(focused === row.id, `back landed on ${focused}, opened ${row.id}`);
+      // Off in a group that has not changed it: one row only.
+      await clickEl(await until("off group row", groupRowById, "group-c11"));
+      await until("off group page", groupPageShown, labels.groupListening, labels.standIn);
+      assert(
+        await call((wait) => !document.body.textContent.includes(wait), labels.standInWait),
+        "stand-in rows show while off",
+      );
+      assert(await call(pageFits), "off group page overflows horizontally");
+      await shot(`${localeName}-${width}-group-page-off`);
+      await clickEl(await until("back button", backCenter, labels.settings));
+      await until("group rows", groupRowCenter);
+      // A chat app that sends the bot only what @s it: greyed out, saying why.
+      await goto(`/a/${sharedSlug}`, labels);
+      await clickEl(await call(centerOfText, "header", '[role="radio"]', labels.settings));
+      await clickEl(await until("unsupported group row", groupRowById, "group-c20"));
+      await until("unsupported group page", groupPageShown, labels.groupListening, labels.standInUnsupported);
+      assert(
+        await call(() => Boolean(document.querySelector('input[type="checkbox"][disabled]'))),
+        "unsupported stand-in switch is not disabled",
+      );
+      assert(await call(pageFits), "unsupported group page overflows horizontally");
+      await shot(`${localeName}-${width}-group-page-unsupported`);
+    };
+    const groupRowById = (id) => {
+      const row = document.getElementById(id);
+      if (!row) return null;
+      row.scrollIntoView({ block: "center" });
+      const r = row.getBoundingClientRect();
+      return r.width && r.height ? { x: r.left + r.width / 2, y: r.top + r.height / 2, id: row.id } : null;
     };
 
     // Fixture state for the install mock, kept in sessionStorage so reloads keep it.

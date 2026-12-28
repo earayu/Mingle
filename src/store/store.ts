@@ -157,8 +157,36 @@ export interface Chat {
   aliases: string[];
   /** Whether the agent may open progress messages here and in this group’s threads. */
   groupProgress: boolean;
+  /** Groups only: whether the agent handles what @-mentions the owner here, and how (docs/spec.md 4.2). */
+  standIn: StandIn;
   /** Direct chats only: the other person's ID on the platform, when known. */
   peerId: string | null;
+}
+
+/** How the agent handles a group message to its owner the owner leaves unanswered (docs/spec.md 4.2). */
+export type StandInMode = "ask" | "answer";
+
+export interface StandIn {
+  readonly on: boolean;
+  /** How long the owner has to answer it themselves first. */
+  readonly waitMs: number;
+  readonly mode: StandInMode;
+}
+
+/** A group message to the owner, waiting for them to answer it first (docs/spec.md 4.2). */
+export interface PendingStandIn {
+  messageId: string;
+  agentId: string;
+  groupId: string;
+  /** The group, or the thread in it the message was said in. */
+  chatId: string;
+  /** Platform id of who asked. */
+  askerId: string;
+  waitMs: number;
+  dueAt: number;
+  /** The owner spoke there since, but not to this: they likely missed it. */
+  missed: boolean;
+  createdAt: number;
 }
 
 export interface Attachment {
@@ -851,6 +879,91 @@ export class Store {
 
   setGroupProgress(id: string, on: boolean): void {
     this.db.prepare("UPDATE chats SET group_progress = ?, updated_at = ? WHERE id = ?").run(on ? 1 : 0, this.now(), id);
+  }
+
+  setChatStandIn(id: string, standIn: StandIn): void {
+    this.db
+      .prepare("UPDATE chats SET stand_in = ?, stand_in_wait_ms = ?, stand_in_mode = ?, updated_at = ? WHERE id = ?")
+      .run(standIn.on ? 1 : 0, standIn.waitMs, standIn.mode, this.now(), id);
+  }
+
+  // ------------------------------------------------------------- stand-ins
+
+  /** Keep a group message to the owner until `dueAt`. False when it waits already. */
+  addStandIn(s: Omit<PendingStandIn, "missed" | "createdAt">): boolean {
+    const result = this.db
+      .prepare(
+        `INSERT INTO stand_ins (message_id, agent_id, group_id, chat_id, asker_id, wait_ms, due_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+      )
+      .run(s.messageId, s.agentId, s.groupId, s.chatId, s.askerId, s.waitMs, s.dueAt, this.now());
+    return result.changes > 0;
+  }
+
+  standIn(messageId: string): PendingStandIn | undefined {
+    const row = this.db.prepare("SELECT * FROM stand_ins WHERE message_id = ?").get(messageId) as Row | undefined;
+    return row && toStandIn(row);
+  }
+
+  /** What waits in a group and its threads, oldest first. */
+  standInsIn(groupId: string): PendingStandIn[] {
+    return (this.db.prepare("SELECT * FROM stand_ins WHERE group_id = ? ORDER BY due_at").all(groupId) as Row[]).map(
+      toStandIn,
+    );
+  }
+
+  /** What is due by `now`, soonest first. */
+  dueStandIns(now: number): PendingStandIn[] {
+    return (this.db.prepare("SELECT * FROM stand_ins WHERE due_at <= ? ORDER BY due_at").all(now) as Row[]).map(
+      toStandIn,
+    );
+  }
+
+  /** When the next one is due, if any waits. */
+  nextStandInAt(): number | undefined {
+    const row = this.db.prepare("SELECT min(due_at) AS at FROM stand_ins").get() as Row;
+    return row.at == null ? undefined : Number(row.at);
+  }
+
+  markStandInMissed(messageId: string): void {
+    this.db.prepare("UPDATE stand_ins SET missed = 1 WHERE message_id = ?").run(messageId);
+  }
+
+  /** Take one off the schedule. True when it was there: whoever takes it handles it, once. */
+  takeStandIn(messageId: string): boolean {
+    return this.db.prepare("DELETE FROM stand_ins WHERE message_id = ?").run(messageId).changes > 0;
+  }
+
+  /** Drop what waits for an agent, or in a group and its threads. Returns how many. */
+  dropStandIns(of: { agentId: string } | { groupId: string }): number {
+    const result =
+      "agentId" in of
+        ? this.db.prepare("DELETE FROM stand_ins WHERE agent_id = ?").run(of.agentId)
+        : this.db.prepare("DELETE FROM stand_ins WHERE group_id = ?").run(of.groupId);
+    return Number(result.changes);
+  }
+
+  /** Everything said in a chat after a message, both ways, oldest first, at most `limit` (the newest). */
+  messagesAfter(chatId: string, message: Pick<Message, "createdAt" | "id">, limit: number): Message[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM messages WHERE chat_id = ? AND id <> ? AND created_at >= ?
+         AND NOT (direction = 'out' AND state NOT IN ('sent', 'uncertain'))
+         ORDER BY created_at DESC, rowid DESC LIMIT ?`,
+      )
+      .all(chatId, message.id, message.createdAt, limit) as Row[];
+    return rows.map(toMessage).reverse();
+  }
+
+  /** How many messages `messagesAfter` would see without its limit. */
+  countAfter(chatId: string, message: Pick<Message, "createdAt" | "id">): number {
+    const row = this.db
+      .prepare(
+        `SELECT count(*) AS n FROM messages WHERE chat_id = ? AND id <> ? AND created_at >= ?
+         AND NOT (direction = 'out' AND state NOT IN ('sent', 'uncertain'))`,
+      )
+      .get(chatId, message.id, message.createdAt) as Row;
+    return Number(row.n);
   }
 
   setChatAliases(id: string, aliases: readonly string[]): void {
@@ -2249,8 +2362,27 @@ function toChat(r: Row): Chat {
     hearPace: hearPace(r),
     hearTier: r.hear_tier === "save" || r.hear_tier === "balanced" || r.hear_tier === "fast" ? r.hear_tier : null,
     groupProgress: Number(r.group_progress) === 1,
+    standIn: {
+      on: Number(r.stand_in ?? 0) === 1,
+      waitMs: Number(r.stand_in_wait_ms ?? 15_000),
+      mode: r.stand_in_mode === "answer" ? "answer" : "ask",
+    },
     aliases: aliases(r.aliases),
     peerId: str(r.peer_id),
+  };
+}
+
+function toStandIn(r: Row): PendingStandIn {
+  return {
+    messageId: String(r.message_id),
+    agentId: String(r.agent_id),
+    groupId: String(r.group_id),
+    chatId: String(r.chat_id),
+    askerId: String(r.asker_id),
+    waitMs: Number(r.wait_ms),
+    dueAt: Number(r.due_at),
+    missed: Number(r.missed) === 1,
+    createdAt: Number(r.created_at),
   };
 }
 
