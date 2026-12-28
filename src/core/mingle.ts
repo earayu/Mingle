@@ -93,6 +93,7 @@ import type { Paths } from "./paths.ts";
 import { Remotes, type RemoteTransport } from "./remotes.ts";
 import { AgentRuntime, type FailureInfo, type TextTrack } from "./runtime.ts";
 import { nextFire } from "./schedule.ts";
+import { Telemetry, type TelemetryMode } from "./telemetry.ts";
 import { BotHops, trigger } from "./trigger.ts";
 
 /** Messages before the one a line works for that its brief carries (docs/spec.md 4.13). */
@@ -201,6 +202,11 @@ export interface MingleOptions {
   readonly detectSystemProxy?: () => Promise<SystemProxyInfo>;
   /** Override proxy connectivity test (for tests). */
   readonly testProxy?: (url: string) => Promise<ProxyTestResult>;
+  /**
+   * The anonymous daily usage ping (docs/spec.md 9.6). Only the daemon (`mingle start`) passes
+   * this; without it nothing is ever sent, though the owner can still see and set the switch.
+   */
+  readonly telemetry?: { readonly mode: TelemetryMode; readonly fetch?: typeof fetch };
 }
 
 /** Public proxy configuration and live status returned by `/v1/admin/proxy`. Never contains credentials. */
@@ -376,6 +382,8 @@ export class Mingle {
   private readonly deleting = new Set<string>();
 
   readonly options: MingleOptions;
+  /** The anonymous daily usage ping (docs/spec.md 9.6). */
+  readonly telemetry: Telemetry;
   /** The owner's private chat in the console (docs/spec.md 6.9): one connection per agent, built in. */
   readonly localChat: LocalChannel = localChannel();
   /** The chat apps, and the built-in private chat. */
@@ -396,6 +404,12 @@ export class Mingle {
       mkdirSync(dir, { recursive: true });
     }
     this.store = new Store(options.paths.db);
+    this.telemetry = new Telemetry({
+      store: this.store,
+      version: VERSION,
+      mode: options.telemetry?.mode ?? "cli",
+      ...(options.telemetry?.fetch ? { fetch: options.telemetry.fetch } : {}),
+    });
     this.replies = new LiveReplies((line) => this.log(line));
     this.outbox = new Outbox(
       this.store,
@@ -463,6 +477,8 @@ export class Mingle {
     // Apply configured or OS network proxy before restoring chat app connections.
     await this.migrateLegacyProxy();
     await this.refreshProxy(true).catch((error) => this.log(`proxy setup failed: ${(error as Error).message}`));
+    // After the proxy, so the ping goes the way every other request does.
+    if (this.options.telemetry) this.telemetry.start();
     // Warm the harness list and the catalog so the console's first look at either does not
     // wait on the probe. One after the other: each starts every harness's executable.
     void this.probeHarnesses()
@@ -578,6 +594,7 @@ export class Mingle {
 
   async stop(): Promise<void> {
     this.beginShutdown();
+    this.telemetry.stop();
     // Disconnect management only. Remote daemons keep serving their chat apps.
     this.remotes.close();
     clearInterval(this.reminderTimer);

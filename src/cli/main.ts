@@ -933,8 +933,53 @@ async function adminCommand(group: string, action: string | undefined, args: str
       }
       throw new CliError("usage", "mingle proxy [system | off | set <url> [--bypass <list>]]");
     }
+    case "telemetry":
+    case "telemetry status":
+    case "telemetry on":
+    case "telemetry off": {
+      const path = "/v1/admin/telemetry";
+      const view =
+        action === "on" || action === "off"
+          ? await adminClient()<TelemetryView>("PUT", path, { enabled: action === "on" })
+          : await adminClient()<TelemetryView>("GET", path);
+      print(view, () => telemetryText(view));
+      return true;
+    }
   }
   return false;
+}
+
+/** `GET /v1/admin/telemetry` (docs/spec.md 9.6). */
+interface TelemetryView {
+  active: boolean;
+  enabled: boolean;
+  blockedBy: "test" | "do_not_track" | "mingle_telemetry" | null;
+  url: string;
+  payload: Record<string, unknown>;
+  lastDay: string | null;
+}
+
+function telemetryText(view: TelemetryView): string {
+  const why = {
+    test: "off: running under a test or CI environment",
+    do_not_track: "off: DO_NOT_TRACK is set",
+    mingle_telemetry: "off: MINGLE_TELEMETRY is set to off",
+  };
+  const state = view.blockedBy ? why[view.blockedBy] : view.enabled ? "on" : "off";
+  return [
+    `anonymous usage ping: ${state}`,
+    "at most once a day; no names, paths, chats, keys or IP address; the id changes every month",
+    `last sent: ${view.lastDay ?? "never"} (UTC)`,
+    "",
+    `${view.active ? "sends" : "would send"} to ${view.url}:`,
+    JSON.stringify(view.payload, null, 2),
+    "",
+    view.blockedBy === "do_not_track" || view.blockedBy === "mingle_telemetry"
+      ? "the environment variable decides; unset it to let this switch decide"
+      : view.enabled
+        ? 'turn it off with "mingle telemetry off"'
+        : 'turn it on with "mingle telemetry on"',
+  ].join("\n");
 }
 
 interface AgentView {
@@ -1060,6 +1105,8 @@ async function start(flags: Flags): Promise<void> {
     cliEntry: fileURLToPath(import.meta.url),
     proxy,
     shellProxyEnv,
+    // Only the desktop app passes --stop-on-stdin-close; a terminal `mingle start` is the CLI.
+    telemetry: { mode: flags["stop-on-stdin-close"] ? "desktop" : "cli" },
     ...(process.env.MINGLE_COLD_START ? { coldStart: process.env.MINGLE_COLD_START } : {}),
     log,
   });
@@ -1149,6 +1196,7 @@ For the owner:
   mingle start [--port 7419] [--no-open]   run Mingle in this terminal and open the console
   mingle open                              open the console of the running Mingle
   mingle proxy [system|off|set <url>]      show or change outbound network proxy settings
+  mingle telemetry [on|off|status]         the anonymous daily usage ping and exactly what it sends
   mingle status                            agents and their connections
   mingle harnesses                         harnesses installed on this computer
   mingle agent create --name <n> --harness <id> [--model <m>] [--effort <level>] [--role <text> | --role-file <path>]

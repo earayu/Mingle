@@ -19,7 +19,7 @@ Mingle 不预设使用场景。同一个 Agent 可以是私聊里的个人助理
 ### 1.1 两个核心点
 
 1. **用自己习惯的 IM。** 不新建聊天平台，不要求任何人迁移。Agent 出现在你已经在用的群和私聊里。
-2. **数据只在你的机器上。** Mingle 没有服务端、没有账号、没有遥测。配置、消息记录、记忆、产物全部在本机。
+2. **数据只在你的机器上。** Mingle 没有账号，聊天不经过任何 Mingle 服务器。配置、消息记录、记忆、产物全部在本机。唯一发出去的是每天最多一次的匿名活跃心跳：五个公开字段，不含 IP 和任何个人数据，随时可关（9.6）。
 
 第二点对外的说法是"没有 Mingle 服务器"，不用 "zero data retention"：消息必然经过 IM 平台和模型厂商，这两者不在我们的承诺范围内。
 
@@ -42,7 +42,7 @@ Mingle 不预设使用场景。同一个 Agent 可以是私聊里的个人助理
 ### 1.4 不做的事
 
 - 自建给他人使用的聊天平台或频道系统。本机 owner 和自己的 Agent 私聊属于控制台，不在此列（6.9，MING-142）：只有 owner 一个人、只有一个私聊，不做群、不邀请别人、不做多会话。
-- 任何云端组件、账号体系、多设备同步。
+- 任何云端组件、账号体系、多设备同步。唯一的例外是官网 Worker 上接收匿名活跃心跳的 `/ping`（9.6），它只计数，不碰聊天。
 - 自己实现 agent 循环或模型调用，这是 harness 的事。
 - 未经用户选择就用个人账号替用户说话。接入原则见 6.6：优先官方机器人通道；没有合适的机器人通道时，允许在本机用个人账号接入，怎么用由用户决定，Mingle 不加额外的限制。
 - 云端桥接（Beeper 这类托管收件箱）。个人账号的连接也只在用户本机建立。
@@ -548,7 +548,7 @@ stateDiagram-v2
 6. 把完整草稿给 owner 看，同意后才 `gh issue create`；没有 gh 或没登录时给出草稿和新建 issue 的链接。
 7. 告诉 owner 结论和链接。
 
-不改代码、设置和数据，不开 PR：维护者只收 issue。这不违反"不对外上报"：Mingle 自己不发送任何东西，提交的是 owner 自己的 agent、用 owner 自己的 GitHub 账号，并且经过 owner 确认。
+不改代码、设置和数据，不开 PR：维护者只收 issue。这不违反"不对外上报"：诊断内容 Mingle 自己不发送，提交的是 owner 自己的 agent、用 owner 自己的 GitHub 账号，并且经过 owner 确认。
 
 - 控制台"Agent 设置 → 运行"里的"诊断问题"一行复制这段提示词；复制失败时原地显示全文供手动选择。
 - 诊断信息嵌在提示词里，Mingle 之后停了 agent 也有这份快照；日志由 `mingle log` 读文件，不依赖 Mingle 在运行。
@@ -827,6 +827,12 @@ MSG
 |---|---|
 | `mingle whoami` | 自己的名字、各 IM 上的连接及状态，以及在做的事（4.13） |
 | `mingle manual` | 完整的操作指南 |
+
+**Owner 命令**（没有令牌时可用，不写进注入给 Agent 的操作指南）
+
+| 命令 | 作用 |
+|---|---|
+| `mingle telemetry [on\|off\|status]` | 匿名活跃心跳（9.6）：默认 `status`，打印开关状态、是否被环境变量关闭、上次发送日期和本机实际发送的 JSON；`on` / `off` 开关 |
 
 ### 5.4 输出约定
 
@@ -1110,6 +1116,7 @@ flowchart TD
 | `agent_env` | 所属 Agent、变量名、更新时间。值不在这里，在凭据存储里（4.9） |
 | `handoffs` | 所属 Agent、正文、来源（命令 / 粘贴）、状态（`waiting` / `delivered`）、时间（4.12） |
 | `proxy_settings` | 全局出站网络代理设置（单行）：模式（`system` / `manual` / `off`）、不含鉴权的手动代理地址、是否存有鉴权、绕过列表、是否透传给 harness（9.1） |
+| `telemetry` | 匿名活跃心跳（单行，9.6）：本机随机盐、开关、上次成功发送的 UTC 日期 |
 
 `messages` 上建 FTS5 全文索引供 `mingle message search` 使用，分词器用 `trigram`，中文和英文都能搜（已实测）。三个字符以下的关键词退到 `LIKE`。
 
@@ -1260,7 +1267,7 @@ docs/             文档
 - **首版**：npm 包，命令行启动，浏览器打开控制台。
 - **桌面应用**：三个系统的安装包都带自动更新，由 `.github/workflows/release.yml` 构建。正式版（`v0.2.0`）构建全部平台，进草稿 Release，维护者装一遍后发布；测试版（`v0.2.0-beta.1`）只构建 macOS，自动发布为 Pre-release，已安装的应用不会更新到它。完整流程和签名所需的 secret 见 [发布流程](releasing.md)。正式标签要求 Developer ID 签名和公证，缺 secret 直接失败；只有手动构建和测试版允许 ad hoc 签名，Windows 安装包不签名，首次打开都需要用户放行。Homebrew cask 待有 Developer ID 后再加。
 - **Mac App Store 上不了。** 上架要求应用沙箱，而沙箱内的进程及其子进程不能执行用户自己安装的 `claude`、`codex`，也读不到 `~/.claude` 之类的登录态和用户的代码目录。Mingle 的核心就是拉起这些 harness，这一点和 MiaoYan 这类只读写用户所选文件夹的应用不同。
-- **官网与发布同源**：GitHub 上已发布的 Latest Release 是"当前正式版"的唯一事实来源。网站（`site/`，Cloudflare Worker 纯静态资源，没有后端、没有遥测）由 `.github/workflows/website.yml` 构建：先用 `scripts/releases.ts snapshot` 冻结 Latest 的完整元数据，再从这份快照渲染全部下载链接，部署前用 `check-latest` 复核 Latest 没有中途变掉。正式版在草稿里由 verify 作业校验全部安装包的大小、SHA256SUMS，以及更新清单中记录的更新包／增量包 Ed25519 签名，之后仍由维护者手动发布；测试版自动发布为 Pre-release，与正式渠道隔离，网站和已安装应用都不会看到它。桌面端实际的自动升级链路（已安装应用收到新版本）尚未实测。
+- **官网与发布同源**：GitHub 上已发布的 Latest Release 是"当前正式版"的唯一事实来源。网站（`site/`，Cloudflare Worker：页面都是静态资源，只有 `/ping` 运行 `site/worker.mjs` 接收匿名活跃心跳，见 9.6）由 `.github/workflows/website.yml` 构建：先用 `scripts/releases.ts snapshot` 冻结 Latest 的完整元数据，再从这份快照渲染全部下载链接，部署前用 `check-latest` 复核 Latest 没有中途变掉。正式版在草稿里由 verify 作业校验全部安装包的大小、SHA256SUMS，以及更新清单中记录的更新包／增量包 Ed25519 签名，之后仍由维护者手动发布；测试版自动发布为 Pre-release，与正式渠道隔离，网站和已安装应用都不会看到它。桌面端实际的自动升级链路（已安装应用收到新版本）尚未实测。
 - npm 包名 `mingle-app`（`mingle` 已被占用），命令名 `mingle`。
 - 开源，MIT 许可。
 
@@ -1270,6 +1277,22 @@ docs/             文档
 - CLI 输出和给 Agent 的操作指南只用英文。它们的读者是模型，不需要翻译。
 - Agent 说什么语言由 `ROLE.md` 和对话对象决定，Mingle 不干预。
 - 仓库 `README.md` 用英文，另有 `README_CN.md`。
+
+### 9.6 匿名活跃统计
+
+2026-12-28 维护者批准（MING-289）：为了知道 Mingle 有多少人在用、用的是哪些版本和系统，常驻的 `mingle start` 每天最多发送一次匿名心跳。这是"不对外上报"唯一的例外，规则写死在这里，不得扩大。
+
+- **只发这些**（`src/core/telemetry.ts` 的 `pingPayload`，约 130 字节）：
+
+  ```json
+  { "v": 1, "anonId": "<64 位十六进制>", "version": "0.4.29", "os": "darwin", "arch": "arm64", "mode": "desktop" }
+  ```
+
+  `os` 只取 `darwin` / `win32` / `linux` / `other`，`arch` 只取 `arm64` / `x64` / `other`，`mode` 是 `desktop`（桌面应用启动，带 `--stop-on-stdin-close`）或 `cli`，`version` 不是合法语义版本时发 `0.0.0`。不含任何名称、路径、主机名、聊天、环境变量或密钥。
+- **匿名标识按月轮换**：首次需要时用 `crypto.randomBytes(32)` 生成本机随机盐，存在 SQLite 的 `telemetry` 表，从不离开本机；`anonId = sha256(盐 + ":" + UTC 年月)`。同一个月内可以去重算日活和月活，跨月换号，无法长期追踪同一台设备。不读 MAC、硬件序列号、主机名或系统用户名。
+- **时机**：只在 `mingle start` 进程里，启动约 3 分钟后检查一次，之后每小时检查一次；当天（UTC）已有一次成功发送就不再发。普通 CLI 命令从不发送。请求 `POST https://mingle.build/ping`，走 Mingle 的出站代理（9.1），5 秒超时。失败、离线或非 2xx 一律静默：不报错、不写日志，只是等下一次每小时的检查。
+- **关闭**：控制台"设置 → 关于"的"匿名活跃统计"开关（默认开），或 `mingle telemetry off`。环境变量 `DO_NOT_TRACK=1`（或 `true`）、`MINGLE_TELEMETRY=0`（或 `false` / `off`）优先于开关；`NODE_ENV=test`、`VITEST`、`CI` 下从不发送。开关下方可展开本机实际发送的原样 JSON，`mingle telemetry` 也打印同一份。管理接口是 `GET/PUT /v1/admin/telemetry`。
+- **接收端**：官网 Worker（`site/worker.mjs`）只对 `/ping` 运行脚本（`run_worker_first`），其余页面仍是静态资源。它要求 POST、请求体不超过 512 字节、正好这几个字段且每个都在白名单里，否则返回 400 / 405 / 413；通过后写一条 Analytics Engine 数据点（数据集 `mingle_pings`：`index1` 为 `anonId`，`blob1`–`blob6` 为 UTC 日、UTC 月、版本、系统、架构、模式），返回 204。不读取 `CF-Connecting-IP`、`X-Forwarded-For`、`User-Agent` 或任何其他请求头。维护者用 `node scripts/telemetry.ts [--days 30]` 查看月活、日活、系统、版本和桌面/命令行分布（见 `site/README.md`）。
 
 ## 10. 参考项目
 

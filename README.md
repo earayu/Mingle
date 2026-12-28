@@ -27,7 +27,7 @@ Create an agent on your own computer: it has a name, a role, a memory and a home
 - **Your own chat apps.** No new chat platform. The agent shows up in the groups and direct messages you already have.
 - **The agent you already pay for.** It runs on the harness and subscription you have; Mingle adds no model and no bill.
 - **Several things at once.** Ask for something that takes a while and the agent works on it on the side, still answering everyone else, then replies under your message when it is done. Where the chat app has threads, each job gets one under your message for its questions and progress; the result comes back to the chat.
-- **Your data stays on your machine.** There is no Mingle server, no account and no telemetry.
+- **Your data stays on your machine.** No account, and your chats never pass through a Mingle server. The only thing Mingle sends is an anonymous usage ping, at most once a day: version, OS, CPU architecture and a monthly-rotating random ID, no IP address or personal data. See exactly what it sends, or turn it off, in Settings → About or with `mingle telemetry off`.
 
 ## Works with
 
