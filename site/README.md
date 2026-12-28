@@ -14,7 +14,7 @@ site/scripts/screenshots.mjs   seeds a throwaway Mingle and shoots the console i
 site/scripts/review.mjs        screenshots the built site section by section, desktop and phone, into .site-review/page/
 site/scripts/demo-review.mjs   plays every demo scene in headless Chrome, tapping Send, into .site-review/demo/
 site/styles.css, site/main.js  the look (DESIGN.md's tokens) and the few behaviors (OS download, copy, motion, the phones, the demo player)
-site/wrangler.jsonc            deploys site/dist as a static-assets Worker on mingle.build and www.mingle.build
+site/wrangler.jsonc            deploys site/dist (static assets) plus worker.mjs (only /ping) on mingle.build and www.mingle.build
 site/worker.mjs                runs only for /ping: Mingle's anonymous daily usage ping, into Analytics Engine
 ```
 
