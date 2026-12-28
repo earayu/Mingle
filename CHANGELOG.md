@@ -10,6 +10,7 @@ Releases are cut as described in [docs/releasing.md](docs/releasing.md).
 - If the first reply on a newly chosen model fails because the old conversation doesn't suit it (for example another vendor's thinking blocks, or a smaller context window), the agent now starts a fresh conversation on the next message, carrying over its memory and recent chats, instead of failing on every message until the session is reset.
 - After switching an agent to another harness, its first message now carries its memory, recent chats and recent work, so it picks up where it left off.
 - Renaming an agent or replacing its role no longer cuts off a reply in progress: the change applies once the current turn ends.
+- Mingle now sends one anonymous usage ping a day so we can count how many people use it: the version, OS, CPU architecture, desktop or command line, and a random ID that changes every month. No names, paths, chats, keys or IP address. **Settings → About → Anonymous usage ping** shows exactly what is sent and turns it off; so do `mingle telemetry off`, `DO_NOT_TRACK=1` and `MINGLE_TELEMETRY=0`.
 
 ## 0.4.28
 
@@ -17,8 +18,8 @@ Releases are cut as described in [docs/releasing.md](docs/releasing.md).
 
 ## 0.4.27
 
-- Owners can now set the consecutive bot turn limit per group in **Agent → Activity** (1–100, default 5). Threads inherit the group's limit while keeping their own counters, a person speaking still resets the count, and the pause notice reflects the configured limit.
-- Owners can now turn off **Show progress messages** per group in **Agent → Activity** (on by default). When off, Mingle skips temporary progress messages in that group and its threads and sends only the final quoted reply, while keeping reactions, error notices and direct messages unchanged.
+- Owners can now set the consecutive bot turn limit per group in **Agent → Activity** (1–100, default 5). Threads inherit the group's limit while keeping their own counters, a person speaking still resets the count, and the pause notice reflects the configured limit. (#241, thanks @leon-ape)
+- Owners can now turn off **Show progress messages** per group in **Agent → Activity** (on by default). When off, Mingle skips temporary progress messages in that group and its threads and sends only the final quoted reply, while keeping reactions, error notices and direct messages unchanged. (#243, thanks @leon-ape)
 
 ## 0.4.26
 
@@ -26,7 +27,7 @@ Releases are cut as described in [docs/releasing.md](docs/releasing.md).
 
 ## 0.4.25
 
-- Each agent can now choose its reasoning effort, both when creating it and in **Settings → Brain**. The menu only offers the levels the selected model supports, and leaving it unset keeps the harness's own setting. Changing only the effort lets a reply in progress finish first; switching the model or harness clears the old choice. The `mingle agent create` CLI accepts `--effort` too.
+- Each agent can now choose its reasoning effort, both when creating it and in **Settings → Brain**. The menu only offers the levels the selected model supports, and leaving it unset keeps the harness's own setting. Changing only the effort lets a reply in progress finish first; switching the model or harness clears the old choice. The `mingle agent create` CLI accepts `--effort` too. (#230, thanks @starash07)
 
 ## 0.4.24
 
@@ -34,75 +35,76 @@ Releases are cut as described in [docs/releasing.md](docs/releasing.md).
 
 ## 0.4.23
 
-- Fixed CodeBuddy agents failing to run shell commands: any command with arguments (for example `ls -la`) used to fail with `spawn ... ENOENT`. Mingle now runs CodeBuddy's terminal commands through the shell, as it already does for Devin.
+- Fixed CodeBuddy agents failing to run shell commands: any command with arguments (for example `ls -la`) used to fail with `spawn ... ENOENT`. Mingle now runs CodeBuddy's terminal commands through the shell, as it already does for Devin. (#234, thanks @junmanyu)
 
 ## 0.4.22
 
-- In Telegram, Discord and Slack groups, an agent can now hand work to another agent by @mentioning it in its live reply. Because these replies arrive as an edit of the "Thinking…" placeholder, the mentioned agent used to see the message but never wake up. Mingle now delivers the first explicit @mention in an edited bot reply, with the usual permission checks and the bot-to-bot loop limit. Replies between bots no longer @mention each other automatically, so an ordinary answer doesn't start a new handoff.
+- In Telegram, Discord and Slack groups, an agent can now hand work to another agent by @mentioning it in its live reply. Because these replies arrive as an edit of the "Thinking…" placeholder, the mentioned agent used to see the message but never wake up. Mingle now delivers the first explicit @mention in an edited bot reply, with the usual permission checks and the bot-to-bot loop limit. Replies between bots no longer @mention each other automatically, so an ordinary answer doesn't start a new handoff. (#232, thanks @jaufey)
 
 ## 0.4.21
 
-- In Feishu groups and group threads, Mingle now keeps the live progress card while working, then sends the final answer as a `post` message and deletes the temporary progress card. Other bots in the group can now read the full reply instead of seeing Feishu's `"请升级至最新版本客户端，以查看内容"` placeholder for CardKit 2.0 cards.
+- In Feishu groups and group threads, Mingle now keeps the live progress card while working, then sends the final answer as a `post` message and deletes the temporary progress card. Other bots in the group can now read the full reply instead of seeing Feishu's `"请升级至最新版本客户端，以查看内容"` placeholder for CardKit 2.0 cards. (#231, thanks @gerayking)
 
 ## 0.4.20
 
-- Added one-click remote SSH Mingle updates in both **Agent → Settings → Brain (Run on)** and **Settings → Remote SSH hosts** (including batch **Update all**), showing each remote host's running version compared to the local app.
-- Fixed remote SSH redeployment leaving an older remote Mingle supervisor running when it was already healthy; redeploying now gracefully restarts the remote service onto the new version.
+- Added one-click remote SSH Mingle updates in both **Agent → Settings → Brain (Run on)** and **Settings → Remote SSH hosts** (including batch **Update all**), showing each remote host's running version compared to the local app. (#229, thanks @gerayking)
+- Fixed remote SSH redeployment leaving an older remote Mingle supervisor running when it was already healthy; redeploying now gracefully restarts the remote service onto the new version. (#229, thanks @gerayking)
 
 ## 0.4.19
 
-- Follow-up messages in a task thread (e.g. Feishu threads) now show `OnIt` / `DONE` reactions and live thinking/tool progress cards, just like messages in the main chat.
-- Fixed Claude Code sessions failing to recover after a restart when the saved session cannot be confirmed, opening a fresh session with the agent's memory instead.
+- Follow-up messages in a task thread (e.g. Feishu threads) now show `OnIt` / `DONE` reactions and live thinking/tool progress cards, just like messages in the main chat. (#228, thanks @gerayking)
+- Fixed Claude Code sessions failing to recover after a restart when the saved session cannot be confirmed, opening a fresh session with the agent's memory instead. (#227, thanks @newborn22)
 
 ## 0.4.18
 
-- In **New Agent → Choose its brain**, the run location is now an explicit **This computer / Remote SSH** selector with an inline host picker, making it immediately clear that agents can run on a remote SSH host.
+- In **New Agent → Choose its brain**, the run location is now an explicit **This computer / Remote SSH** selector with an inline host picker, making it immediately clear that agents can run on a remote SSH host. (#226, thanks @gerayking)
 
 ## 0.4.17
 
-- Fixed group messages from other bots on Telegram, Discord and Slack staying stuck on their initial "Thinking…" placeholder after they edit it into their final answer. Mingle now updates the stored message with the edited reply so both your agents and the console see what the other bot actually said.
+- Fixed group messages from other bots on Telegram, Discord and Slack staying stuck on their initial "Thinking…" placeholder after they edit it into their final answer. Mingle now updates the stored message with the edited reply so both your agents and the console see what the other bot actually said. (#224, thanks @jaufey)
 
 ## 0.4.16
 
-- Fixed agents that stopped replying for good once their conversation filled the model's context window and the harness could not compact it (seen with Pi on a 1M-token DeepSeek window). Mingle now notices when a session has no room left and continues in a fresh session with the agent's memory, without a manual reset. This applies to every harness and to tasks running in parallel.
-- DeepSeek Harness installed only through DeepSeek Harness Desktop is now detected on macOS and Windows, instead of showing as not installed.
+- Fixed agents that stopped replying for good once their conversation filled the model's context window and the harness could not compact it (seen with Pi on a 1M-token DeepSeek window). Mingle now notices when a session has no room left and continues in a fresh session with the agent's memory, without a manual reset. This applies to every harness and to tasks running in parallel. (#222, thanks @khalildai)
+- DeepSeek Harness installed only through DeepSeek Harness Desktop is now detected on macOS and Windows, instead of showing as not installed. (#220, thanks @zengdewei)
 
 ## 0.4.15
 
-- When Feishu, Slack, Discord, Telegram or GitHub rejects a bot's credentials while connecting, Mingle now stops the bot and tells you to update its credentials, instead of reporting a network problem and retrying every five minutes. Feishu rate limits and server errors are still treated as temporary and retried.
+- When Feishu, Slack, Discord, Telegram or GitHub rejects a bot's credentials while connecting, Mingle now stops the bot and tells you to update its credentials, instead of reporting a network problem and retrying every five minutes. Feishu rate limits and server errors are still treated as temporary and retried. (#216, thanks @lytoome168-crypto)
 
 ## 0.4.14
 
-- OpenCode 2.x can now drive your agents. Mingle no longer limits OpenCode to 1.x.
+- OpenCode 2.x can now drive your agents. Mingle no longer limits OpenCode to 1.x. (#214, thanks @lukaaas176)
 - Updated the harness layer (OAR 0.136.0): Kimi Code sessions that support it can take new messages mid-turn, OpenCode 2.x lists per-model details, Cursor uses SDK 1.4.1, and token usage and failure reporting are more accurate across harnesses.
 
 ## 0.4.13
 
-- Fixed Feishu interactive card messages from other bots or apps showing up as `[interactive card]` instead of their readable text, in both live group messages and history backfill.
+- Fixed Feishu interactive card messages from other bots or apps showing up as `[interactive card]` instead of their readable text, in both live group messages and history backfill. (#213, thanks @gerayking)
 
 ## 0.4.12
 
-- @-mentions in DingTalk group messages now actually notify the people mentioned, and live replies no longer start with a doubled `@@name`.
-- Fixed creating a Slack app from Mingle's prefilled manifest, which Slack had been rejecting since the `/stop` command was added.
+- @-mentions in DingTalk group messages now actually notify the people mentioned, and live replies no longer start with a doubled `@@name`. (#208, thanks @little-huang)
+- Fixed creating a Slack app from Mingle's prefilled manifest, which Slack had been rejecting since the `/stop` command was added. (#205, thanks @ninehills)
 - Long harness lists in **Settings** and **New Agent** are now collapsed, keeping the page tidy.
 
 ## 0.4.11
 
-- Added global network proxy support in **Settings → Network** (and `mingle proxy`): automatic OS proxy detection, manual HTTP/HTTPS/SOCKS5 configuration with credentials kept in the system Keychain, built-in connection testing, optional proxy env forwarding to harnesses, and a quick link to proxy settings when a chat app hits a network error.
+- Added global network proxy support in **Settings → Network** (and `mingle proxy`): automatic OS proxy detection, manual HTTP/HTTPS/SOCKS5 configuration with credentials kept in the system Keychain, built-in connection testing, optional proxy env forwarding to harnesses, and a quick link to proxy settings when a chat app hits a network error. (#198, #199, thanks @xclimbing)
 - Drag and drop agents in the sidebar to set your preferred order across both local and remote SSH agents; the order persists across restarts and carries over to `⌘1–⌘9` shortcuts and the desktop menu bar tray.
-- Fixed a Feishu onboarding crash right after QR app creation that could restart Mingle before saving the new bot's credentials.
+- Fixed a Feishu onboarding crash right after QR app creation that could restart Mingle before saving the new bot's credentials. (#199, thanks @xclimbing)
 
 ## 0.4.10
 
-- Tasks and reminders in the work panel now show status dots, the last checked time for check reminders, and inline error details when a check fails.
+- Tasks and reminders in the work panel now show status dots, the last checked time for check reminders, and inline error details when a check fails. (#186, thanks @versun)
 - The console feels snappier and uses less background polling: typing in Chat no longer re-renders the message list, pages prefetch as you move to them, and unchanged views skip redundant work.
-- Fixed Grok agents closing a parallel task early while a background command or monitor is still running, so the task stays open until the result comes back.
+- Fixed Grok agents closing a parallel task early while a background command or monitor is still running, so the task stays open until the result comes back. (#196, thanks @khalildai)
 - Fixed several bugs across threads, private chat, remote SSH, and group conversations: long-task threads now open reliably on Feishu and Discord, remote SSH agents preserve filenames and raw bytes for private chat uploads and downloads (including JSON and binary files), Chat pagination no longer breaks around notices, and Markdown code fences with extended language tags or nested backticks render cleanly.
 
 ## 0.4.9
 
-- Chat with your agent right in the Mingle app: open its new Chat tab. It is the same agent with the same memory as in your chat apps, and it works before any chat app is connected. Replies render with formatting, and files go both ways: drop, paste or attach them, and open what the agent sends in Finder.
+- Chat with your agent right in the Mingle app: open its new Chat tab. It is the same agent with the same memory as in your chat apps, and it works before any chat app is connected. Replies render with formatting, and files go both ways: drop, paste or attach them, and open what the agent sends in Finder. (#181, thanks @versun)
 - When an agent writes to you there while you are elsewhere (a reminder, a finished task), the sidebar marks it and the desktop app sends a notification that opens the chat.
+- Reminder checks can now run until you cancel them with `--for forever`, instead of expiring after at most 90 days. (#183, thanks @versun)
 
 ## 0.4.8
 
@@ -130,7 +132,7 @@ Releases are cut as described in [docs/releasing.md](docs/releasing.md).
 ## 0.4.4
 
 - @mention your agent in a Feishu document comment and it can answer in the same thread. For an existing bot, open its Feishu permissions and scan again to enable Document comments.
-- On Windows, Mingle now clears stale web caches after an update to prevent a blank window, without clearing cookies, local storage, or preferences.
+- On Windows, Mingle now clears stale web caches after an update to prevent a blank window, without clearing cookies, local storage, or preferences. (#159, thanks @starash07)
 
 ## 0.4.3
 
@@ -162,10 +164,10 @@ Releases are cut as described in [docs/releasing.md](docs/releasing.md).
 
 ## 0.3.2
 
-- Ask your agent to watch a pull request's checks, a page, or a new release. Mingle runs the check on your machine without using model quota for each poll. A change wakes the agent, and a check that's no longer needed can be cancelled from the console.
+- Ask your agent to watch a pull request's checks, a page, or a new release. Mingle runs the check on your machine without using model quota for each poll. A change wakes the agent, and a check that's no longer needed can be cancelled from the console. (#139, thanks @versun)
 - Checks stop when cancelled and respect their deadline even when snoozed. Check commands no longer inherit the agent's configured credentials, and raw check output is no longer kept in reminder history.
 - Long-running chat replies finish more reliably. Feishu keeps updating the original card where possible; when a platform's live reply window closes, Mingle can send the answer as a new message.
-- If a harness refuses to resume a saved session, Mingle can start a fresh session instead of getting stuck on the same error.
+- If a harness refuses to resume a saved session, Mingle can start a fresh session instead of getting stuck on the same error. (#140, thanks @khalildai)
 
 ## 0.3.1
 
@@ -186,7 +188,7 @@ Releases are cut as described in [docs/releasing.md](docs/releasing.md).
 
 ## 0.2.3
 
-- A message is no longer written off a second after it was sent when the agent's harness acknowledged it without running it. Kimi Code answers a prompt queued behind its own background task instantly with an empty turn, and Mingle used to take that as the agent staying silent — it reminded once, got the same instant empty answer, and marked the message unanswered, all before the model ever saw it. Such a turn now counts as no turn at all: the message waits for the turn that really runs it, is checked again after ten minutes or the next real turn, and the agent's late answer still settles it. A message a harness without steer queued for its next turn is likewise not reminded about until a turn has run on it.
+- A message is no longer written off a second after it was sent when the agent's harness acknowledged it without running it. Kimi Code answers a prompt queued behind its own background task instantly with an empty turn, and Mingle used to take that as the agent staying silent — it reminded once, got the same instant empty answer, and marked the message unanswered, all before the model ever saw it. Such a turn now counts as no turn at all: the message waits for the turn that really runs it, is checked again after ten minutes or the next real turn, and the agent's late answer still settles it. A message a harness without steer queued for its next turn is likewise not reminded about until a turn has run on it. (#125, thanks @realzyy)
 - "This message did not get a reply" no longer appears when the agent did answer — by quoting another message in the same chat, or by answering after the reminder was already queued. The line now reads "No reply yet." so it stays true when a late answer arrives, and the reminder is re-checked at delivery so the agent never sees one for messages it already answered.
 
 ## 0.2.2
@@ -205,8 +207,8 @@ Releases are cut as described in [docs/releasing.md](docs/releasing.md).
 
 ## 0.2.0
 
-- Agents can now run on your own SSH host, not only on this computer. Until now an agent stopped receiving and replying the moment this computer slept or Mingle quit, because everything — its harness, chat connections, credentials, data and reminders — lived here. A remote agent keeps all of that on your host: it stays online and keeps working while this computer is off, and the console manages it over SSH. This computer stays the default run location, and there is still no hosted service — both sides only listen on loopback.
-- Choosing a remote host is part of picking the agent's brain: in the "choose its brain" step, the words "this computer" open a menu listing hosts from your `~/.ssh/config` and an "Add SSH host…" option that expands right there. Mingle then installs a private Node.js runtime and its own service on the host for you — one click, with progress and retry when something fails. While a host is being prepared the location can't be switched, and when a remote agent's host is unreachable — after a reboot, for example — its own page offers "Prepare or reconnect" in place. The agent's header and its Brain settings show which host it runs on. A run location can't be changed after the agent is created.
+- Agents can now run on your own SSH host, not only on this computer. Until now an agent stopped receiving and replying the moment this computer slept or Mingle quit, because everything — its harness, chat connections, credentials, data and reminders — lived here. A remote agent keeps all of that on your host: it stays online and keeps working while this computer is off, and the console manages it over SSH. This computer stays the default run location, and there is still no hosted service — both sides only listen on loopback. (#109, thanks @gerayking)
+- Choosing a remote host is part of picking the agent's brain: in the "choose its brain" step, the words "this computer" open a menu listing hosts from your `~/.ssh/config` and an "Add SSH host…" option that expands right there. Mingle then installs a private Node.js runtime and its own service on the host for you — one click, with progress and retry when something fails. While a host is being prepared the location can't be switched, and when a remote agent's host is unreachable — after a reboot, for example — its own page offers "Prepare or reconnect" in place. The agent's header and its Brain settings show which host it runs on. A run location can't be changed after the agent is created. (#109, thanks @gerayking)
 - Shortcuts are easier to discover. Buttons with a shortcut now show a small tooltip with its key after a short hover — instantly when moving between buttons — and holding the modifier alone (⌘ on Mac, Ctrl elsewhere) for half a second reveals every shortcut beside its button, the way Windows shows access keys while Alt is held. The agent page gains ⇧⌘[ and ⇧⌘] (Ctrl+Page Up / Ctrl+Page Down, or Ctrl+Tab) to switch tabs and ⌘. to stop a reply.
 
 ## 0.1.19

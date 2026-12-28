@@ -91,6 +91,7 @@ const LOCALES = {
     navMenu: "Agents and settings",
     showMore: (n) => `Show ${n} more`,
     showLess: "Show less",
+    pingShow: "Show",
   },
   "zh-CN": {
     storage: "zh-CN",
@@ -168,6 +169,7 @@ const LOCALES = {
     navMenu: "Agent 与设置",
     showMore: (n) => `展开其余 ${n} 个`,
     showLess: "收起",
+    pingShow: "查看",
   },
 };
 
@@ -1291,6 +1293,18 @@ export async function reviewInteractions({
       await send("Page.reload");
       await until("running install stays visible", rowHas, "Install Test", labels.installing);
       await until("collapsed count accounts for pinned row", toggleCenter, labels.showMore(5));
+
+      // The usage ping lays out exactly what it sends (docs/spec.md 9.6).
+      const pingBtn = await until("usage ping toggle", toggleCenter, labels.pingShow);
+      await clickEl(pingBtn);
+      await until("usage ping payload", () =>
+        [...document.querySelectorAll("pre")].some(
+          (p) => p.textContent.includes('"anonId"') && p.textContent.includes("mingle.build/ping"),
+        ),
+      );
+      await call(() => document.querySelector("pre")?.scrollIntoView({ block: "center" }));
+      assert(await call(pageFits), `${tag}: horizontal overflow with the usage ping payload open`);
+      await shot(`${localeName}-${width}-usage-ping`);
       await resetFixture();
     };
     for (const [localeName, labels] of Object.entries(LOCALES)) {

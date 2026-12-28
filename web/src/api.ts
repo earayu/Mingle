@@ -557,6 +557,16 @@ export interface Reminder {
   } | null;
 }
 
+/** The anonymous daily usage ping (docs/spec.md 9.6): its switch and exactly what it sends. */
+export interface TelemetryView {
+  active: boolean;
+  enabled: boolean;
+  blockedBy: "test" | "do_not_track" | "mingle_telemetry" | null;
+  url: string;
+  payload: Record<string, string | number>;
+  lastDay: string | null;
+}
+
 export type ProxyMode = "system" | "manual" | "off";
 
 export interface ProxyView {
@@ -765,4 +775,6 @@ export const api = {
   setProxy: (patch: ProxyPatch) => call<ProxyView>("PUT", "/v1/admin/proxy", patch),
   testProxy: (input: { url?: string; useSaved?: boolean }) =>
     call<ProxyTestResult>("POST", "/v1/admin/proxy/test", input),
+  telemetry: () => call<TelemetryView>("GET", "/v1/admin/telemetry"),
+  setTelemetry: (enabled: boolean) => call<TelemetryView>("PUT", "/v1/admin/telemetry", { enabled }),
 };

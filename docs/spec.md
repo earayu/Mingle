@@ -19,7 +19,7 @@ Mingle 不预设使用场景。同一个 Agent 可以是私聊里的个人助理
 ### 1.1 两个核心点
 
 1. **用自己习惯的 IM。** 不新建聊天平台，不要求任何人迁移。Agent 出现在你已经在用的群和私聊里。
-2. **数据只在你的机器上。** Mingle 没有服务端、没有账号、没有遥测。配置、消息记录、记忆、产物全部在本机。
+2. **数据只在你的机器上。** Mingle 没有账号，聊天不经过任何 Mingle 服务器。配置、消息记录、记忆、产物全部在本机。唯一发出去的是每天最多一次的匿名活跃心跳：五个公开字段，不含 IP 和任何个人数据，随时可关（9.6）。
 
 第二点对外的说法是"没有 Mingle 服务器"，不用 "zero data retention"：消息必然经过 IM 平台和模型厂商，这两者不在我们的承诺范围内。
 
@@ -42,7 +42,7 @@ Mingle 不预设使用场景。同一个 Agent 可以是私聊里的个人助理
 ### 1.4 不做的事
 
 - 自建给他人使用的聊天平台或频道系统。本机 owner 和自己的 Agent 私聊属于控制台，不在此列（6.9，MING-142）：只有 owner 一个人、只有一个私聊，不做群、不邀请别人、不做多会话。
-- 任何云端组件、账号体系、多设备同步。
+- 任何云端组件、账号体系、多设备同步。唯一的例外是官网 Worker 上接收匿名活跃心跳的 `/ping`（9.6），它只计数，不碰聊天。
 - 自己实现 agent 循环或模型调用，这是 harness 的事。
 - 未经用户选择就用个人账号替用户说话。接入原则见 6.6：优先官方机器人通道；没有合适的机器人通道时，允许在本机用个人账号接入，怎么用由用户决定，Mingle 不加额外的限制。
 - 云端桥接（Beeper 这类托管收件箱）。个人账号的连接也只在用户本机建立。
@@ -226,10 +226,10 @@ erDiagram
   - **看得见。** `[mingle] Heard in` 那一行提示可以用 `chat hear` 调低；`chat info` 写出当前节奏。群设置页在开关下面多一行：Agent 静音了写"Alex 暂时不看这个群，有人 @ 它或回复它时恢复"，设了间隔写"Alex 设为最多每 1 小时看一次"，后面是"恢复默认"（`DELETE /v1/admin/agents/:id/chats/:chatId/hearing`）；默认节奏放慢了写"Alex 最近几次都没开口，现在大约每 8 分钟看一次"，不给按钮。群设置页在开关下面还有两行。"在聊时回得多快"：省 / 均衡 / 快的分段控件，下面一句写这一档最多攒几次快速查看、每小时补几次，并说明它看了没开口才用掉一次（不承诺多快回答：那取决于 harness 一轮的耗时）；用的是按人数的默认档时，加一句"这个群人不多 / 人多，默认用这一档"。"群里怎么叫它"：Agent 名不能删，别名可以原地添加和删除，满 8 个时不再显示"添加"。节奏是默认、也没放慢时，最后一行写现在的状态：正在和谁聊（绿点，"正在和李雷聊"，不承诺一定接话），或者"在旁听，大约每 2 分钟看一次。有人叫它就接上"。群列表接口（`GET /v1/admin/agents/:id/groups`）列出 Agent 所在的每个群，冷群也在，被拒绝的群不列：`chat`、`platform`、`connection`、`listen`（平台不能设时为 null）、`hearing`（开着时）、`botTurnLimit`、`groupProgress`（机器人在线且平台能显示进度时才有）、`latestAt`；SSH 主机上是 0.4.26 及更早的 Mingle 时没有这个接口，控制台退回到最近活动里的群。动态接口和群列表接口每个群都带 `hearing`（`pace`、`everyMs`、`slowedMs`、`tier`、`defaultTier`、`live`、`aliases`），`chat info` 也写出档位和别名（SSH 主机上是 0.4.6 及更早的 Mingle 时没有这几个字段，控制台只显示开关和节奏），Agent 接口是 `PUT /v1/agent/chats/:id/hearing`。关掉开关时 Agent 设的节奏一并清掉。
 
 **替我处理：有人 @ owner 时（MING-288）。** owner 希望 Agent 在群里当自己的"身外化身"：有人 `@` owner 或回复 owner 时，先留时间给 owner 本人，超时没回再交给 Agent，按群设定的分寸处理。Mingle 本来就是一个 Agent、所有群和私聊共用一个长期会话，所以"消化群上下文 → 私聊向 owner 汇报并给建议 → owner 在私聊拍板 → `message reply <原群消息>`"全部复用现有会话和 CLI，不加草稿表、审批卡片或新命令。平台只做三件事：按群识别 `@owner / 回复 owner` 的持久化延迟触发、注入对应分寸的提示头、群设置页的开关。
-- **按群设置，默认关。** "设置 → 群聊"打开一个群，"听消息"卡片第一行"有人 @ 我时替我处理"，与"听群里所有的话"并列、互相独立：全群旁听关着也能开（底层照收群事件，本机过滤，平时不花额度）。开启后多两行分段按钮：等多久介入（15 秒 / 10 分钟 / 2 小时，默认 15 秒）和怎么处理（先私聊问我 / 有把握直接回，默认先私聊问我）。`PUT /v1/admin/agents/:id/chats/:chatId/stand-in`，`{ on?, waitMs?, mode? }`，`waitMs` 只收这三档，`mode` 为 `ask` 或 `answer`（`stand_in_invalid`），存为 `chats.stand_in / stand_in_wait_ms / stand_in_mode`（迁移 041）。打开时还没决定的群视为 owner 放行（4.7），和打开"听群里所有的话"一样。群列表每行的副标题写出"替我处理（先私聊 · 15 秒）"。话题沿用所属群的设置。
+- **按群设置，默认关。** "设置 → 群聊"打开一个群，"听消息"卡片第一行"有人 @ 我时替我处理"，与"听群里所有的话"并列、互相独立：全群旁听关着也能开（底层照收群事件，本机过滤，平时不花额度）。开启后多两行分段按钮：等多久介入（15 秒 / 10 分钟 / 2 小时，默认 15 秒）和怎么处理（先私聊问我 / 有把握直接回，默认先私聊问我）。`PUT /v1/admin/agents/:id/chats/:chatId/stand-in`，`{ on?, waitMs?, mode? }`，`waitMs` 只收这三档，`mode` 为 `ask` 或 `answer`（`stand_in_invalid`），存为 `chats.stand_in / stand_in_wait_ms / stand_in_mode`（迁移 042）。打开时还没决定的群视为 owner 放行（4.7），和打开"听群里所有的话"一样。群列表每行的副标题写出"替我处理（先私聊 · 15 秒）"。话题沿用所属群的设置。
 - **只在 `Channel.groupMessages` 的平台可用**（飞书、Slack、Discord、Telegram）。其他平台的开关置灰，说明"只把 @ 机器人的消息发给它，看不到发给你的消息"，API 返回 `listen_unsupported`。认出 owner 靠 `inbound.mentions` 里的平台 ID 和被回复消息的发送者：飞书、Slack、Discord 本来就给 `mentions`；Telegram 补上了 `text_mention`（带 user id）和 `@username`（适配器从见过的发言人学到 username → id，没见过的 username 不算，owner 认领时已在私聊说过话），以及 `InboundMessage.replyToSender`（`reply_to_message.from.id`，机器人没见过被回复的那条也能认出）。话题挂在某条消息下时（Slack、飞书的 `群:根消息`，Discord 以起始消息 ID 为话题 ID），owner 在那个话题里说话算回应了那条。
 - **什么算"给 owner 的"**：连接绑了 `owner_id`（没绑不触发）；群消息 `@` 了 owner 的 ID，或回复了 owner 发的消息。排除：owner 自己发的；同时 `@` 了 Agent 或回复 Agent 的（照常唤醒，不走这条）；`@全体成员 / @all / @here` 这类广播（不带个人 ID）；4.7 门禁不放行的人和群。其他机器人 `@` owner 也算，但同样受该群机器人连续唤醒上限熔断。等着的那条不进"听群里所有的话"的段落，免得 Agent 在 owner 的等待期内抢答。
-- **持久化调度（`stand_ins` 表，迁移 041）**：一条记录对应一条群消息，存群、聊天（群或话题）、提问人、当时的等待档位、`due_at` 和 `missed`。Mingle 用一个定时器等最早的 `due_at`，提醒的 10 秒心跳、睡眠唤醒和启动时也各扫一遍，所以重启、休眠只会推迟不会丢。状态流转：
+- **持久化调度（`stand_ins` 表，迁移 042）**：一条记录对应一条群消息，存群、聊天（群或话题）、提问人、当时的等待档位、`due_at` 和 `missed`。Mingle 用一个定时器等最早的 `due_at`，提醒的 10 秒心跳、睡眠唤醒和启动时也各扫一遍，所以重启、休眠只会推迟不会丢。状态流转：
 
 ```mermaid
 stateDiagram-v2
@@ -574,7 +574,7 @@ stateDiagram-v2
 6. 把完整草稿给 owner 看，同意后才 `gh issue create`；没有 gh 或没登录时给出草稿和新建 issue 的链接。
 7. 告诉 owner 结论和链接。
 
-不改代码、设置和数据，不开 PR：维护者只收 issue。这不违反"不对外上报"：Mingle 自己不发送任何东西，提交的是 owner 自己的 agent、用 owner 自己的 GitHub 账号，并且经过 owner 确认。
+不改代码、设置和数据，不开 PR：维护者只收 issue。这不违反"不对外上报"：诊断内容 Mingle 自己不发送，提交的是 owner 自己的 agent、用 owner 自己的 GitHub 账号，并且经过 owner 确认。
 
 - 控制台"Agent 设置 → 运行"里的"诊断问题"一行复制这段提示词；复制失败时原地显示全文供手动选择。
 - 诊断信息嵌在提示词里，Mingle 之后停了 agent 也有这份快照；日志由 `mingle log` 读文件，不依赖 Mingle 在运行。
@@ -853,6 +853,12 @@ MSG
 |---|---|
 | `mingle whoami` | 自己的名字、各 IM 上的连接及状态，以及在做的事（4.13） |
 | `mingle manual` | 完整的操作指南 |
+
+**Owner 命令**（没有令牌时可用，不写进注入给 Agent 的操作指南）
+
+| 命令 | 作用 |
+|---|---|
+| `mingle telemetry [on\|off\|status]` | 匿名活跃心跳（9.6）：默认 `status`，打印开关状态、是否被环境变量关闭、上次发送日期和本机实际发送的 JSON；`on` / `off` 开关 |
 
 ### 5.4 输出约定
 
@@ -1137,6 +1143,7 @@ flowchart TD
 | `handoffs` | 所属 Agent、正文、来源（命令 / 粘贴）、状态（`waiting` / `delivered`）、时间（4.12） |
 | `stand_ins` | 等 owner 先回的群消息（4.2"替我处理"）：所属 Agent、群和话题、提问人、等待档位、到点时间、owner 是否可能漏看 |
 | `proxy_settings` | 全局出站网络代理设置（单行）：模式（`system` / `manual` / `off`）、不含鉴权的手动代理地址、是否存有鉴权、绕过列表、是否透传给 harness（9.1） |
+| `telemetry` | 匿名活跃心跳（单行，9.6）：本机随机盐、开关、上次成功发送的 UTC 日期 |
 
 `messages` 上建 FTS5 全文索引供 `mingle message search` 使用，分词器用 `trigram`，中文和英文都能搜（已实测）。三个字符以下的关键词退到 `LIKE`。
 
@@ -1287,7 +1294,7 @@ docs/             文档
 - **首版**：npm 包，命令行启动，浏览器打开控制台。
 - **桌面应用**：三个系统的安装包都带自动更新，由 `.github/workflows/release.yml` 构建。正式版（`v0.2.0`）构建全部平台，进草稿 Release，维护者装一遍后发布；测试版（`v0.2.0-beta.1`）只构建 macOS，自动发布为 Pre-release，已安装的应用不会更新到它。完整流程和签名所需的 secret 见 [发布流程](releasing.md)。正式标签要求 Developer ID 签名和公证，缺 secret 直接失败；只有手动构建和测试版允许 ad hoc 签名，Windows 安装包不签名，首次打开都需要用户放行。Homebrew cask 待有 Developer ID 后再加。
 - **Mac App Store 上不了。** 上架要求应用沙箱，而沙箱内的进程及其子进程不能执行用户自己安装的 `claude`、`codex`，也读不到 `~/.claude` 之类的登录态和用户的代码目录。Mingle 的核心就是拉起这些 harness，这一点和 MiaoYan 这类只读写用户所选文件夹的应用不同。
-- **官网与发布同源**：GitHub 上已发布的 Latest Release 是"当前正式版"的唯一事实来源。网站（`site/`，Cloudflare Worker 纯静态资源，没有后端、没有遥测）由 `.github/workflows/website.yml` 构建：先用 `scripts/releases.ts snapshot` 冻结 Latest 的完整元数据，再从这份快照渲染全部下载链接，部署前用 `check-latest` 复核 Latest 没有中途变掉。正式版在草稿里由 verify 作业校验全部安装包的大小、SHA256SUMS，以及更新清单中记录的更新包／增量包 Ed25519 签名，之后仍由维护者手动发布；测试版自动发布为 Pre-release，与正式渠道隔离，网站和已安装应用都不会看到它。桌面端实际的自动升级链路（已安装应用收到新版本）尚未实测。
+- **官网与发布同源**：GitHub 上已发布的 Latest Release 是"当前正式版"的唯一事实来源。网站（`site/`，Cloudflare Worker：页面都是静态资源，只有 `/ping` 运行 `site/worker.mjs` 接收匿名活跃心跳，见 9.6）由 `.github/workflows/website.yml` 构建：先用 `scripts/releases.ts snapshot` 冻结 Latest 的完整元数据，再从这份快照渲染全部下载链接，部署前用 `check-latest` 复核 Latest 没有中途变掉。正式版在草稿里由 verify 作业校验全部安装包的大小、SHA256SUMS，以及更新清单中记录的更新包／增量包 Ed25519 签名，之后仍由维护者手动发布；测试版自动发布为 Pre-release，与正式渠道隔离，网站和已安装应用都不会看到它。桌面端实际的自动升级链路（已安装应用收到新版本）尚未实测。
 - npm 包名 `mingle-app`（`mingle` 已被占用），命令名 `mingle`。
 - 开源，MIT 许可。
 
@@ -1297,6 +1304,22 @@ docs/             文档
 - CLI 输出和给 Agent 的操作指南只用英文。它们的读者是模型，不需要翻译。
 - Agent 说什么语言由 `ROLE.md` 和对话对象决定，Mingle 不干预。
 - 仓库 `README.md` 用英文，另有 `README_CN.md`。
+
+### 9.6 匿名活跃统计
+
+2026-12-28 维护者批准（MING-289）：为了知道 Mingle 有多少人在用、用的是哪些版本和系统，常驻的 `mingle start` 每天最多发送一次匿名心跳。这是"不对外上报"唯一的例外，规则写死在这里，不得扩大。
+
+- **只发这些**（`src/core/telemetry.ts` 的 `pingPayload`，约 130 字节）：
+
+  ```json
+  { "v": 1, "anonId": "<64 位十六进制>", "version": "0.4.29", "os": "darwin", "arch": "arm64", "mode": "desktop" }
+  ```
+
+  `os` 只取 `darwin` / `win32` / `linux` / `other`，`arch` 只取 `arm64` / `x64` / `other`，`mode` 是 `desktop`（桌面应用启动，带 `--stop-on-stdin-close`）或 `cli`，`version` 不是合法语义版本时发 `0.0.0`。不含任何名称、路径、主机名、聊天、环境变量或密钥。
+- **匿名标识按月轮换**：首次需要时用 `crypto.randomBytes(32)` 生成本机随机盐，存在 SQLite 的 `telemetry` 表，从不离开本机；`anonId = sha256(盐 + ":" + UTC 年月)`。同一个月内可以去重算日活和月活，跨月换号，无法长期追踪同一台设备。不读 MAC、硬件序列号、主机名或系统用户名。
+- **时机**：只在 `mingle start` 进程里，启动约 3 分钟后检查一次，之后每小时检查一次；当天（UTC）已有一次成功发送就不再发。普通 CLI 命令从不发送。请求 `POST https://mingle.build/ping`，走 Mingle 的出站代理（9.1），5 秒超时。失败、离线或非 2xx 一律静默：不报错、不写日志，只是等下一次每小时的检查。
+- **关闭**：控制台"设置 → 关于"的"匿名活跃统计"开关（默认开），或 `mingle telemetry off`。环境变量 `DO_NOT_TRACK=1`（或 `true`）、`MINGLE_TELEMETRY=0`（或 `false` / `off`）优先于开关；`NODE_ENV=test`、`VITEST`、`CI` 下从不发送。开关下方可展开本机实际发送的原样 JSON，`mingle telemetry` 也打印同一份。管理接口是 `GET/PUT /v1/admin/telemetry`。
+- **接收端**：官网 Worker（`site/worker.mjs`）只对 `/ping` 运行脚本（`run_worker_first`），其余页面仍是静态资源。它要求 POST、请求体不超过 512 字节、正好这几个字段且每个都在白名单里，否则返回 400 / 405 / 413；通过后写一条 Analytics Engine 数据点（数据集 `mingle_pings`：`index1` 为 `anonId`，`blob1`–`blob6` 为 UTC 日、UTC 月、版本、系统、架构、模式），返回 204。不读取 `CF-Connecting-IP`、`X-Forwarded-For`、`User-Agent` 或任何其他请求头。维护者用 `node scripts/telemetry.ts [--days 30]` 查看月活、日活、系统、版本和桌面/命令行分布（见 `site/README.md`）。
 
 ## 10. 参考项目
 
@@ -1377,7 +1400,7 @@ docs/             文档
 | 同时做几件事（MING-120） | 完成（2026-11-19）：见 4.13，替代 v0.4.0 的团队（已删除，迁移 027）。`src/core/lines.ts`（每件事一个会话、最多 3 条、排队、恢复或重开、`/stop`、暂停、重启）、线的令牌和 API 层的范围检查、追问按回复链和话题路由、`task run` / `tell` / `done`、前台和线的两段指南、控制台的"在做 N 件事"、任务行和对话里的小字。测试覆盖并行时前台照常回答、线回到原消息下、追问交给线、总结随下一次输入交给前台、越界被拒、最多 3 条和排队、`/stop`、停下一件、重启接着做、迁移 026 |
 | 群聊在聊时跟上（MING-134） | 完成（2026-11-20）：见 4.2"在聊时跟上"和 RFC 0001。`src/core/hearing.ts`（按人算参与度、快速通道 / steer / 随下一段 / 默认节奏、两层令牌桶），迁移 031（`chats.hear_tier`）、032（`chats.aliases`），runtime 的 steer 和 `handling()`，在聊时的提示语，档位和别名的 API、`chat alias`、控制台三行。测试覆盖：白花轮数上限的性质测试、同一人跨线程不透支、改档位立刻约束已在等的段、插进正在跑的一轮和补交、别名命中走快速通道、回上一段时别人说的话不丢、JSON null 请求返回 400。真机未测 |
 | 更多 harness、审批转发 | 未开始 |
-| 替我处理 @ owner 的消息（MING-288） | 完成：见 4.2"替我处理"。迁移 041 的 `chats.stand_in*` 和 `stand_ins`、`PUT …/chats/:chatId/stand-in`、群设置页"听消息"第一行、Telegram 补 `inbound.mentions` 和 `replyToSender`。测试覆盖 15 秒档 owner 发言取消、长档位"回了这条取消 / 聊别的降级为只私聊提醒"、带后续群聊、不打表情不开进度卡不计未回复、重启后照常到点、超过 24 小时作废。真实 harness 拿到提示后的分寸待真机验证 |
+| 替我处理 @ owner 的消息（MING-288） | 完成：见 4.2"替我处理"。迁移 042 的 `chats.stand_in*` 和 `stand_ins`、`PUT …/chats/:chatId/stand-in`、群设置页"听消息"第一行、Telegram 补 `inbound.mentions` 和 `replyToSender`。测试覆盖 15 秒档 owner 发言取消、长档位"回了这条取消 / 聊别的降级为只私聊提醒"、带后续群聊、不打表情不开进度卡不计未回复、重启后照常到点、超过 24 小时作废。真实 harness 拿到提示后的分寸待真机验证 |
 
 ## 12. 验证记录
 
