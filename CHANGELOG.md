@@ -3,7 +3,7 @@
 Each version's section is its release notes, and what the update window shows.
 Releases are cut as described in [docs/releasing.md](docs/releasing.md).
 
-## Unreleased
+## 0.4.29
 
 - Every chat app and brain now shows its real, full-color mark, in the console and on mingle.build, light and dark: Feishu, WeCom, QQ and Slack in their official colors, DingTalk's current wing, Telegram and iMessage as their app icons, and the official marks of Claude Code, OpenCode, DeepSeek, Qwen Code, CodeBuddy, Qoder and Factory Droid. All marks ship inside Mingle; nothing is fetched.
 - Tasks are no longer a black box. Click any task in the right panel, or the "Started: …" line under a message, to open its page in place of the activity: the message that started it and what was asked, the steps it took (searches, files read and edited, commands run, with what it is doing right now), what it said in the chat and the result or what went wrong. While it runs you can add a note that goes straight to that task without interrupting the agent's main conversation; work that stopped with an error can be tried again. The last 30 steps are kept, so finished tasks and tasks after a restart still show how they went; values of the agent's environment variables never appear in them. Task cards in the narrow panel no longer cut off their status, and show the step under way. `mingle task show` and `mingle task retry` do the same from the command line. (#218, thanks @ninehills)
