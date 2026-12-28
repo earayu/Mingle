@@ -1107,6 +1107,92 @@ export async function manageCommand(
       return connectionCommand(group, action, args, flags);
     case "ssh":
       return sshCommand(action, args, flags);
+    case "task":
+      return taskCommand(action, args, flags);
   }
   return false;
+}
+
+interface TaskDetail {
+  id: string;
+  title: string;
+  status: string;
+  line: string | null;
+  brief: string | null;
+  summary: string | null;
+  progress: string | null;
+  error: string | null;
+  createdAt: number;
+  source: { id: string; sender: string | null; body: string; createdAt: number } | null;
+  actions: { at: number; tool: string; detail: string }[];
+  live: { kind: "thinking" | "tool"; tool: string | null } | null;
+  tells: { at: number; text: string }[];
+  messages: { id: string; direction: "in" | "out"; sender: string | null; body: string; createdAt: number }[];
+}
+
+/**
+ * A task in full, starting work that stopped with an error again, and the owner's own words to a
+ * task (docs/spec.md 4.13 "任务详情"), as the console's task page has them. The rest of `task` is
+ * the agent's own (src/cli/main.ts).
+ */
+async function taskCommand(action: string | undefined, args: string[], flags: Flags): Promise<boolean> {
+  switch (action) {
+    case "show": {
+      const usage = "usage: mingle task show <task-id>";
+      const id = need(args[0], "task_id_required", usage);
+      const { call, base } = scope(flags, usage.replace(/^usage: /, ""));
+      const task = await call<TaskDetail>("GET", `${base}/tasks/${enc(id)}`);
+      print(task, () => taskText(task));
+      return true;
+    }
+    case "retry": {
+      const usage = "usage: mingle task retry <task-id>";
+      const id = need(args[0], "task_id_required", usage);
+      const { call, base } = scope(flags, usage.replace(/^usage: /, ""));
+      const task = await call<{ id: string; title: string }>("POST", `${base}/tasks/${enc(id)}/retry`);
+      print(task, () => `${task.id} (${task.title}) starts again from where it stopped`);
+      return true;
+    }
+    case "tell": {
+      // Inside a session, `task tell` is the main session passing something on (src/cli/main.ts).
+      if (!flags.agent) return false;
+      const usage = "usage: mingle task tell <task-id> --agent <agent>, what to add on standard input";
+      const id = need(args[0], "task_id_required", usage);
+      const text = need((await readStdin()).trim(), "text_required", usage);
+      const task = await adminClient()<{ id: string; title: string }>(
+        "POST",
+        `/v1/admin/agents/${enc(flags.agent)}/tasks/${enc(id)}/tell`,
+        { text },
+      );
+      print(task, () => `added to ${task.id} (${task.title}); the work hears it without interrupting the agent`);
+      return true;
+    }
+  }
+  return false;
+}
+
+function taskText(task: TaskDetail): string {
+  const lines = [`${task.id}  ${task.line ?? task.status}  ${task.title}`, `started ${time(task.createdAt)}`];
+  if (task.source) lines.push("", `asked by ${task.source.sender ?? "someone"} (${task.source.id}):`, task.source.body);
+  if (task.brief) lines.push("", "brief:", task.brief);
+  if (task.actions.length || task.live) {
+    lines.push("", "steps:");
+    for (const a of task.actions) lines.push(`  ${time(a.at)}  ${a.tool}${a.detail ? `: ${a.detail}` : ""}`);
+    if (task.live) lines.push(`  now  ${task.live.kind === "tool" ? (task.live.tool ?? "tool") : "thinking"}`);
+  }
+  const said = [
+    ...task.messages.map((m) => ({
+      at: m.createdAt,
+      text: `${m.direction === "out" ? "->" : "<-"} ${m.sender ?? "someone"}: ${m.body}`,
+    })),
+    ...task.tells.map((t) => ({ at: t.at, text: `owner (console): ${t.text}` })),
+  ].sort((a, b) => a.at - b.at);
+  if (said.length) {
+    lines.push("", "said:");
+    for (const s of said) lines.push(`  ${time(s.at)}  ${s.text.replace(/\n/g, " ")}`);
+  }
+  if (task.summary) lines.push("", "summary:", task.summary);
+  if (task.error) lines.push("", `error: ${task.error}`);
+  else if (task.progress && task.line !== "done") lines.push("", `progress: ${task.progress}`);
+  return lines.join("\n");
 }

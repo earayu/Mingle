@@ -21,6 +21,8 @@ const OUT = resolve(".ui-review");
 const PORT = 7490 + Math.floor(Math.random() * 100);
 // Desktop Chrome will not lay out narrower than 500 px, so smaller widths only crop the image.
 const WIDTHS = (process.env.WIDTHS ?? "1440,1024,760,560").split(",").map(Number);
+// Taller windows show what sits below the fold (the right panel's tasks): HEIGHT=2600.
+const HEIGHT = Number(process.env.HEIGHT) || 1600;
 const CONCURRENCY = Math.max(1, Math.min(4, Number(process.env.UI_CONCURRENCY) || 4));
 const LOCALES = ["en-US", "zh-CN"];
 
@@ -255,6 +257,51 @@ try {
     "c12",
     3_000_000,
     "Winter last bus 17:30 from the north gate; summer 19:00. Source: the park's notice board, checked today.",
+  );
+  // Work that stopped with an error, with a title long enough to wrap beside its status in the panel.
+  line(
+    "t8",
+    "拉取竞品公开 Release 数据，对比近三个月的发版节奏并整理成表格发回群里",
+    "error",
+    "in_progress",
+    "m03",
+    "c2",
+    1_800_000,
+  );
+  insert(
+    "UPDATE tasks SET line_error = ? WHERE id = 't8'",
+    "The GitHub API rate limit was reached (403). It resets at 15:00; try again after that.",
+  );
+  // The steps each took (docs/spec.md 4.13 "任务详情"), with a long command and an unknown tool.
+  const steps = (id, ago, list) =>
+    insert(
+      "UPDATE tasks SET actions = ? WHERE id = ?",
+      JSON.stringify(list.map(([tool, detail], i) => ({ at: now - ago + i * 40_000, tool, detail }))),
+      id,
+    );
+  steps("t5", 700_000, [
+    ["WebSearch", "香山北线 公交 末班车 冬季 时刻表"],
+    ["WebFetch", "https://www.bjbus.com/home/fun_news_detail.php?uNewsCode=00003389&uNewsType=1"],
+    ["Read", "/Users/alex/.mingle/lines/alex/t5/notes/routes-2026-winter-comparison-draft-v2.md"],
+    [
+      "Bash",
+      'curl -sL "https://example.com/xishan/elevation.gpx" -o xishan.gpx && python3 parse_gpx.py xishan.gpx --summary --units metric',
+    ],
+    ["Edit", "routes.md"],
+    ["Bash", "\"$MINGLE_CLI\" message send <<'MSG'"],
+  ]);
+  steps("t7", 3_000_000, [
+    ["WebSearch", "Xiangshan park north gate bus timetable winter"],
+    ["WebFetch", "https://www.xiangshanpark.com.cn/notice/bus"],
+    ["mcp__browser__screenshot", "notice board"],
+  ]);
+  steps("t8", 1_800_000, [
+    ["Bash", "gh api repos/example/app/releases --paginate --jq '.[].published_at'"],
+    ["Bash", "gh api repos/example/app/releases --paginate --jq '.[].published_at'"],
+  ]);
+  insert(
+    "UPDATE tasks SET owner_tells = ? WHERE id = 't5'",
+    JSON.stringify([{ at: now - 300_000, text: "公交时间以公园官网为准，别用第三方网站的。" }]),
   );
   insert(
     "INSERT INTO reminders (id, agent_id, body, rule, timezone, next_fire_at, created_at) VALUES ('r1', ?, '在群里提醒周六 7:30 香山公园北门集合，并确认人数', 'once', 'Asia/Shanghai', ?, ?)",
@@ -588,6 +635,10 @@ try {
     ? []
     : [
         ["agent", `/a/${alex.slug}`],
+        // A task's own page (docs/spec.md 4.13 "任务详情"): under way, delivered, stopped by an error.
+        ["task-running", `/a/${alex.slug}/task/t5`],
+        ["task-done", `/a/${alex.slug}/task/t7`],
+        ["task-error", `/a/${alex.slug}/task/t8`],
         ["chat", `/a/${alex.slug}/chat`],
         ["chat-empty", `/a/${idleAgent.slug}/chat`],
         ["chat-paused", `/a/${pausedAgent.slug}/chat`],
@@ -652,6 +703,27 @@ try {
         new RegExp(`<button[^>]*>\\s*${zh ? "忽略" : "Ignore"}\\s*</button>`).test(dom),
         "unanswered message missing its Ignore button",
       );
+    },
+    "task-running": (dom, zh) => {
+      assert.ok(dom.includes(zh ? "执行过程" : "How it went"), "task page has no steps");
+      assert.ok(dom.includes(zh ? "网页搜索" : "Web search"), "a known tool is not labelled");
+      assert.ok(dom.includes(zh ? "停下这项任务" : "Stop this task"), "running task has no stop");
+      assert.ok(dom.includes(zh ? "给这项正在运行的任务补充一句" : "Add a note for this running task"), "no note box");
+      assert.ok(dom.includes("公交时间以公园官网为准"), "the owner's note is missing");
+      assert.ok(dom.includes(zh ? "返回全部动态" : "All activity"), "task page has no way back");
+      assert.ok(!/\b(Session ID|JSONL|Worktree|Subagent)\b/.test(dom), "internal words on the task page");
+    },
+    "task-done": (dom, zh) => {
+      assert.ok(dom.includes(zh ? "交付总结" : "Result"), "delivered task has no result");
+      assert.ok(dom.includes("mcp__browser__screenshot"), "an unknown tool lost its name");
+      assert.ok(
+        !dom.includes(zh ? "给这项正在运行的任务补充一句" : "Add a note for this running task"),
+        "note box on done work",
+      );
+    },
+    "task-error": (dom, zh) => {
+      assert.ok(dom.includes(zh ? "出错原因" : "What went wrong"), "failed task has no reason");
+      assert.ok(new RegExp(`<button[^>]*>\\s*${zh ? "重试" : "Try again"}\\s*</button>`).test(dom), "no retry");
     },
     // Wilhelmina's turn failed: failure copy, never the replying spinner text.
     long: (dom, zh) => {
@@ -777,7 +849,7 @@ try {
               `--user-data-dir=${profile}`,
               `--lang=${locale}`,
               `--accept-lang=${locale}`,
-              `--window-size=${width},1600`,
+              `--window-size=${width},${HEIGHT}`,
               "--virtual-time-budget=5000",
               `--screenshot=${file}`,
               "--dump-dom",

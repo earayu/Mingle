@@ -29,12 +29,14 @@ For agents (inside a session):
   mingle chat alias <chat> add|remove <name>
   mingle contact list [name] | info <user> | name <user> "name" | link <user> <user> | unlink <user> | note <user>
   mingle file get <file>
-  mingle task create | run | tell | status | done | list | update
+  mingle task create | run | tell | status | done | list | update | show | retry
   mingle reminder set | list | snooze | cancel
   mingle whoami | manual
 
 Settings, inside a session for the agent itself, or for any agent with --agent <agent>:
   mingle avatar <image> | --clear          the agent's picture
+  mingle task show | retry <task>          a task in full; start work that stopped with an error again
+  mingle task tell <task> --agent <agent>  the owner adds something to a task's work (standard input)
   mingle agent info | rename               who it is and what it runs on
   mingle chat listen | tier | stand-in | progress | bot-limit
                                            a group's settings
@@ -110,6 +112,23 @@ const GROUPS: Record<string, string> = {
   mingle message retry <msg> ... | --all   try them again
   mingle message ignore <msg> ...          stop counting them as needing attention
   needs, retry and ignore: inside a session for the agent itself; elsewhere add --agent <agent>.`,
+
+  task: `mingle task: track work, and hand work that takes a while to a session of its own.
+
+  mingle task create "<title>" [--from <msg>]
+                                           a task that is only a note
+  mingle task run "<title>" --from <msg>   start work that takes a while; the brief on standard input
+  mingle task tell <task> [--from <msg>]   pass a message, or a note on standard input, on to that work
+  mingle task status "<one line>"          (the work's own session) say how far it is, for the console
+  mingle task done <task>                  (the work's own session) finish; the summary on standard input
+  mingle task list [--all]                 open tasks; --all with finished ones
+  mingle task update <task> --status todo|in_progress|done|closed
+  mingle task show <task>                  the task in full: what was asked, the steps taken, what was
+                                           said, the summary or the error
+  mingle task retry <task>                 start work that stopped with an error again
+  mingle task tell <task> --agent <agent>  the owner adds something to the work (standard input); the
+                                           work hears it, the agent's conversation is not interrupted
+  show and retry: inside a session for the agent itself; elsewhere add --agent <agent>.`,
 
   harness: `mingle harness: the brains that drive agents.
 
