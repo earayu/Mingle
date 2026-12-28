@@ -248,6 +248,24 @@ export interface Task {
   updatedAt: number;
 }
 
+/** Steps kept per task (docs/spec.md 4.13 "任务详情"); older ones drop off. */
+export const TASK_ACTIONS = 30;
+/** The owner's additions kept per task. */
+export const TASK_TELLS = 20;
+
+/** One step a task's line took: the tool and what it was used on, in one line. */
+export interface TaskAction {
+  at: number;
+  tool: string;
+  detail: string;
+}
+
+/** Something the owner added to a task's work from the console. */
+export interface TaskTell {
+  at: number;
+  text: string;
+}
+
 export interface Reminder {
   id: string;
   agentId: string;
@@ -1988,6 +2006,47 @@ export class Store {
     return task && !task.threadChat ? task : undefined;
   }
 
+  /**
+   * One step of a task's line (docs/spec.md 4.13 "任务详情"): kept with the task, the latest
+   * `TASK_ACTIONS` of them, so the console still shows how the work went after it finished or Mingle
+   * restarted. Does not touch `updated_at`: that dates the task's state, not its activity.
+   */
+  addTaskAction(id: string, action: TaskAction): void {
+    const actions = [...this.taskActions(id), action].slice(-TASK_ACTIONS);
+    this.db.prepare("UPDATE tasks SET actions = ? WHERE id = ?").run(JSON.stringify(actions), id);
+  }
+
+  /** The steps a task's line took, oldest first. */
+  taskActions(id: string): TaskAction[] {
+    const row = this.db.prepare("SELECT actions FROM tasks WHERE id = ?").get(id) as Row | undefined;
+    return parseList<TaskAction>(row?.actions);
+  }
+
+  /** What the owner added to a task's work from the console, kept as its record. */
+  addTaskTell(id: string, tell: TaskTell): void {
+    const tells = [...this.taskTells(id), tell].slice(-TASK_TELLS);
+    this.db.prepare("UPDATE tasks SET owner_tells = ? WHERE id = ?").run(JSON.stringify(tells), id);
+  }
+
+  taskTells(id: string): TaskTell[] {
+    const row = this.db.prepare("SELECT owner_tells FROM tasks WHERE id = ?").get(id) as Row | undefined;
+    return parseList<TaskTell>(row?.owner_tells);
+  }
+
+  /**
+   * The messages about a task, oldest first: the one it was started from, what its line sent, and the
+   * follow-ups handed to it. Mingle's own notices are left out.
+   */
+  taskMessages(task: Task, limit = 50): Message[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM (SELECT * FROM messages WHERE (line_task_id = ? OR id = ?) AND notice = 0
+           ORDER BY created_at DESC LIMIT ?) ORDER BY created_at`,
+      )
+      .all(task.id, task.fromMessage ?? "", limit) as Row[];
+    return rows.map(toMessage);
+  }
+
   setTaskStatus(agentId: string, id: string, status: TaskStatus): Task | undefined {
     this.db
       .prepare("UPDATE tasks SET status = ?, updated_at = ? WHERE id = ? AND agent_id = ?")
@@ -2336,6 +2395,17 @@ function hearPace(r: Row): HearPace {
   if (r.hear_pace === "muted") return { kind: "muted" };
   if (r.hear_pace === "every" && Number(r.hear_every_ms) > 0) return { kind: "every", ms: Number(r.hear_every_ms) };
   return { kind: "auto" };
+}
+
+/** A JSON list kept in a column; anything unreadable reads as empty. */
+function parseList<T>(raw: unknown): T[] {
+  if (typeof raw !== "string") return [];
+  try {
+    const list: unknown = JSON.parse(raw);
+    return Array.isArray(list) ? (list as T[]) : [];
+  } catch {
+    return [];
+  }
 }
 
 function aliases(raw: unknown): string[] {

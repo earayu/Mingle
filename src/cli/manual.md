@@ -211,6 +211,7 @@ BRIEF
 - One line per message: a second `task run` for the same message is refused (`already_running`); pass what is new on with `task tell`.
 - When someone says to drop the work, close it: `"$MINGLE_CLI" task update t9 --status closed` stops the line at once.
 - At most three lines work at the same time; more wait their turn. `"$MINGLE_CLI" whoami` lists what you are doing.
+- Asked how some work is going: `"$MINGLE_CLI" task show t9` has its steps, what was said about it, and its summary or error. Work that stopped with an error starts again with `task retry t9`.
 
 ## Reminders
 

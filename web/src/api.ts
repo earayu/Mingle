@@ -538,6 +538,29 @@ export interface Task {
   updatedAt: number;
   /** The chat it came from. */
   from: { name: string | null; platform: Platform | undefined } | null;
+  /** What its line is on while it runs: the tool running now, or the step it finished last. */
+  step: { tool: string; detail: string } | null;
+}
+
+/** One step a task's line took: a tool, and what it was used on in one line. */
+export interface TaskStep {
+  at: number;
+  tool: string;
+  detail: string;
+}
+
+/** A task in full, for its own page (docs/spec.md 4.13 "任务详情"). */
+export interface TaskDetail extends Task {
+  brief: string | null;
+  /** The message it was started from, as the activity shows messages. */
+  source: Activity | null;
+  actions: TaskStep[];
+  /** What its line is doing this moment, while a turn is under way. */
+  live: { kind: "thinking" | "tool"; tool: string | null; at: number } | null;
+  /** What the owner added from the console. */
+  tells: { at: number; text: string }[];
+  /** What its line said, and what was handed to it, oldest first. */
+  messages: Activity[];
 }
 
 export interface Reminder {
@@ -748,6 +771,12 @@ export const api = {
   work: (id: string) => call<{ tasks: Task[]; reminders: Reminder[] }>("GET", `/v1/admin/agents/${id}/work`),
   /** Stop a reminder for good; the agent hears it with its next input. */
   cancelReminder: (id: string, reminderId: string) => call("DELETE", `/v1/admin/agents/${id}/reminders/${reminderId}`),
+  task: (id: string, taskId: string) => call<TaskDetail>("GET", `/v1/admin/agents/${id}/tasks/${taskId}`),
+  /** Add something to a task's work; its line hears it without interrupting the agent. */
+  tellTask: (id: string, taskId: string, text: string) =>
+    call<Task>("POST", `/v1/admin/agents/${id}/tasks/${taskId}/tell`, { text }),
+  /** Start work that stopped with an error again. */
+  retryTask: (id: string, taskId: string) => call<Task>("POST", `/v1/admin/agents/${id}/tasks/${taskId}/retry`),
   /** Close an open task; the agent hears it with its next input. */
   closeTask: (id: string, taskId: string) =>
     call<{ changed: boolean }>("POST", `/v1/admin/agents/${id}/tasks/${taskId}/close`),
