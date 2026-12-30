@@ -239,6 +239,10 @@ function resetTime(lang: Lang, at: number, now: number): string {
  */
 const CARDS_KEPT = 500;
 
+function cardKey(agentId: string, chatPlatformId: string, platformId: string): string {
+  return `${agentId}\u0000${chatPlatformId}\u0000${platformId}`;
+}
+
 /** A note sent as its own message at most this often per chat, so a burst of failures is one note. */
 const NOTE_EVERY_MS = 60_000;
 
@@ -280,8 +284,11 @@ interface Entry {
 
 export class LiveReplies {
   private readonly entries = new Map<string, Entry>();
-  /** Platform id of a live reply → the message it answers and whose agent it is, newest last. */
-  private readonly cards = new Map<string, { readonly messageId: string; readonly agentId: string }>();
+  /**
+   * Live replies by agent, chat and platform id (Telegram ids are only unique within a chat) → the
+   * message each answers, newest last.
+   */
+  private readonly cards = new Map<string, string>();
   private readonly notedAt = new Map<string, number>();
   private readonly log: (line: string) => void;
   private readonly now: () => number;
@@ -338,7 +345,7 @@ export class LiveReplies {
         .then((live) => {
           // No live reply here (none could start, or the chat takes none): nothing to keep moving.
           if (!live) clearInterval(entry.tick);
-          else if (live.platformId) this.keepCard(live.platformId, input.messageId, input.agentId);
+          else if (live.platformId) this.keepCard(input.agentId, chat.platformId, live.platformId, input.messageId);
           return live;
         });
       // Keep the elapsed time moving even while nothing else happens.
@@ -441,14 +448,14 @@ export class LiveReplies {
    * card rather than to anything Mingle stored. Kept after the reply closes, for the latest
    * `CARDS_KEPT` of them; gone after a restart, when the platform's own reply chain is all there is.
    */
-  answering(agentId: string, platformId: string): string | undefined {
-    const card = this.cards.get(platformId);
-    return card?.agentId === agentId ? card.messageId : undefined;
+  answering(agentId: string, chatPlatformId: string, platformId: string): string | undefined {
+    return this.cards.get(cardKey(agentId, chatPlatformId, platformId));
   }
 
-  private keepCard(platformId: string, messageId: string, agentId: string): void {
-    this.cards.delete(platformId);
-    this.cards.set(platformId, { messageId, agentId });
+  private keepCard(agentId: string, chatPlatformId: string, platformId: string, messageId: string): void {
+    const key = cardKey(agentId, chatPlatformId, platformId);
+    this.cards.delete(key);
+    this.cards.set(key, messageId);
     while (this.cards.size > CARDS_KEPT) {
       const oldest = this.cards.keys().next().value;
       if (oldest === undefined) break;

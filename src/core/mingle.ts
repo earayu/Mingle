@@ -2134,7 +2134,9 @@ export class Mingle {
     // A reply to a live reply still showing progress (or closed with a short note) quotes nothing
     // Mingle stored: it is about the message that reply answers (docs/spec.md 4.13).
     const answered = (platformId: string) => {
-      const id = this.replies.answering(connection.agentId, platformId);
+      const id =
+        this.replies.answering(connection.agentId, chat.platformId, platformId) ??
+        (parent ? this.replies.answering(connection.agentId, parent.platformId, platformId) : undefined);
       return id ? this.store.message(id) : undefined;
     };
     const quotedStored = edit?.replyTo

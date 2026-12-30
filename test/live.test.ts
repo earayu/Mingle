@@ -775,6 +775,29 @@ describe("live replies the platform stops taking", () => {
     }
   });
 
+  it("finds what a progress card answers only in its own chat and agent (MING-301)", async () => {
+    // Telegram message ids count per chat: the same id in another chat is another message.
+    const conn = {
+      react: async () => {},
+      startLive: async () => ({ platformId: "42", update: async () => {}, finish: async () => ({ kind: "sent" }) }),
+    } as unknown as ChannelConnection;
+    const replies = new LiveReplies();
+    replies.open({
+      messageId: "m1",
+      agentId: "a1",
+      platform: "telegram",
+      chat: { platformId: "chat-a", kind: "dm" },
+      platformMessageId: "41",
+      senderId: "u1",
+      connection: conn,
+    });
+    await until(() => replies.answering("a1", "chat-a", "42"));
+    expect(replies.answering("a1", "chat-a", "42")).toBe("m1");
+    expect(replies.answering("a1", "chat-b", "42")).toBeUndefined();
+    expect(replies.answering("a2", "chat-a", "42")).toBeUndefined();
+    replies.settle("m1", "stopped");
+  });
+
   it("isolates activity and openForScope by scope while keeping openFor agent-wide", async () => {
     vi.useFakeTimers();
     try {
