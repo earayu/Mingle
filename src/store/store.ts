@@ -1432,11 +1432,20 @@ export class Store {
     this.db.prepare("UPDATE messages SET body = ? WHERE id = ? AND direction = 'in'").run(body, id);
   }
 
+  /** The message by any of the platform's IDs for it: its own, or another one its send became. */
   messageByPlatformId(chatId: string, platformId: string): Message | undefined {
-    const row = this.db
-      .prepare("SELECT * FROM messages WHERE chat_id = ? AND platform_id = ?")
-      .get(chatId, platformId) as Row | undefined;
+    const row = (this.stmt("SELECT * FROM messages WHERE chat_id = ? AND platform_id = ?").get(chatId, platformId) ??
+      this.stmt(
+        `SELECT m.* FROM message_platform_ids p JOIN messages m ON m.id = p.message_id
+          WHERE p.platform_id = ? AND m.chat_id = ?`,
+      ).get(platformId, chatId)) as Row | undefined;
     return row && toMessage(row);
+  }
+
+  /** The other messages one send became (each file after the text): replies to them quote this one. */
+  addMessagePlatformIds(id: string, platformIds: readonly string[]): void {
+    const insert = this.stmt("INSERT OR IGNORE INTO message_platform_ids (message_id, platform_id) VALUES (?, ?)");
+    for (const platformId of platformIds) insert.run(id, platformId);
   }
 
   chatMessages(chatId: string, limit: number, before?: string, opts?: { excludeNotices?: boolean }): Message[] {

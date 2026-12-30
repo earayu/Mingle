@@ -305,7 +305,13 @@ export interface OutboundMessage {
 export type SendResult =
   | {
       readonly kind: "sent";
+      /** The message to quote it by: the text, where it went out with files. */
       readonly platformId: string;
+      /**
+       * Every message the send became, `platformId` included, where it became more than one (the
+       * text, then each file as a message of its own). A reply to any of them quotes this send.
+       */
+      readonly platformIds?: readonly string[];
       readonly degraded?: readonly Degradation[];
       /**
        * The chat's own ID, when it was addressed another way: a direct chat opened by the person's
@@ -353,6 +359,11 @@ export interface ChannelEvents {
   onState(state: ConnectionState): void;
   /** The bot was added to or removed from a chat. */
   onMembership(change: { readonly chat: ChatRef; readonly joined: boolean }): void;
+  /**
+   * Another bot of this computer's, on the same platform, is in this group (it has the chat). Lets
+   * an adapter know a group has another bot before the platform says so.
+   */
+  hasSiblingInChat?(chatPlatformId: string): boolean;
 }
 
 export type ReactionState = "processing" | "done" | "error" | "none";

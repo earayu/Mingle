@@ -456,6 +456,7 @@ export class Mingle {
       options.retryDelaysMs,
       this.replies,
       (agentId, messageId) => this.runtimes.get(agentId)?.isQueued(messageId) ?? false,
+      (connectionId, chats, platformIds) => this.learnedBySiblings(connectionId, chats, platformIds),
     );
     this.lines = new Lines({
       store: this.store,
@@ -1959,6 +1960,7 @@ export class Mingle {
           if (state.kind === "error") reported = state.code;
           void this.drive(id, { kind: "reported", state }, gen);
         },
+        hasSiblingInChat: (chatPlatformId) => this.hasSiblingInChat(id, chatPlatformId),
         onMembership: (change) => {
           if (this.links.get(id)?.gen !== gen) return;
           try {
@@ -2062,6 +2064,17 @@ export class Mingle {
 
   // ------------------------------------------------------------------- inbox
 
+  /** Another of this computer's bots on the same platform, online now, is in this group. */
+  private hasSiblingInChat(connectionId: string, chatPlatformId: string): boolean {
+    const platform = this.store.connection(connectionId)?.platform;
+    for (const id of this.live.keys()) {
+      if (id === connectionId || this.store.connection(id)?.platform !== platform) continue;
+      const chat = this.store.chatByPlatformId(id, chatPlatformId);
+      if (chat && chat.kind !== "dm") return true;
+    }
+    return false;
+  }
+
   /** The sender is one of this computer's agents, on a bot that is online now. */
   private isLocalBot(platform: Platform, senderId: string): boolean {
     for (const [id, live] of this.live) {
@@ -2069,6 +2082,63 @@ export class Mingle {
       if (live.bot.id === senderId || live.bot.senderId === senderId) return true;
     }
     return false;
+  }
+
+  /**
+   * The bot of this computer's that sent this group message, by the message's ID: another
+   * connection on the same platform has it stored as sent in the same chat. The name it goes by
+   * there is the bot's name on the platform, or its agent's.
+   */
+  private siblingSent(connection: Connection, inbound: InboundMessage): string | undefined {
+    const chats = [inbound.chat.platformId, ...(inbound.chat.parent ? [inbound.chat.parent.platformId] : [])];
+    for (const id of this.live.keys()) {
+      if (id === connection.id) continue;
+      const other = this.store.connection(id);
+      if (other?.platform !== connection.platform) continue;
+      for (const platformId of chats) {
+        const chat = this.store.chatByPlatformId(id, platformId);
+        const sent = chat && this.store.messageByPlatformId(chat.id, inbound.platformId);
+        if (sent?.direction === "out") return this.siblingName(other);
+      }
+    }
+    return undefined;
+  }
+
+  private siblingName(connection: Connection): string {
+    return connection.botName?.trim() || this.store.agent(connection.agentId)?.name || "";
+  }
+
+  /** A sibling bot is a bot, and goes by its name where the platform gave none (Feishu bots come unnamed). */
+  private learnSibling(contact: Contact, name: string): Contact {
+    let learned = contact;
+    if (!learned.isBot) learned = this.store.setContactBot(learned.id, true) ?? learned;
+    if (name && !learned.name && !learned.alias)
+      learned = this.store.touchContact(learned.connectionId, learned.platformId, name);
+    return learned;
+  }
+
+  /**
+   * The other side of `siblingSent`, for when the platform's event reached a sibling bot before this
+   * send came back with the message's ID: the bots that already took it as an inbound message learn
+   * who sent it now, for every message after.
+   */
+  private learnedBySiblings(connectionId: string, chatPlatformIds: readonly string[], platformIds: readonly string[]) {
+    const connection = this.store.connection(connectionId);
+    if (!connection || !platformIds.length) return;
+    const name = this.siblingName(connection);
+    for (const id of this.live.keys()) {
+      if (id === connectionId || this.store.connection(id)?.platform !== connection.platform) continue;
+      for (const chatPlatformId of chatPlatformIds) {
+        const chat = this.store.chatByPlatformId(id, chatPlatformId);
+        if (!chat || chat.kind === "dm") continue;
+        for (const platformId of platformIds) {
+          const heard = this.store.messageByPlatformId(chat.id, platformId);
+          if (heard?.direction !== "in" || !heard.senderId) continue;
+          const contact = this.store.contactByPlatformId(id, heard.senderId);
+          if (contact && contact.platformId !== this.store.connection(id)?.ownerId) this.learnSibling(contact, name);
+        }
+      }
+    }
   }
 
   /**
@@ -2106,8 +2176,12 @@ export class Mingle {
     if (!connection) return;
     const edit = inbound.edited ? this.receiveEdit(connectionId, inbound) : undefined;
     if (inbound.edited && !edit) return;
+    // Sent by another of this computer's bots: on Feishu each app sees a bot under its own open_id,
+    // so its message ID is how this bot knows it.
+    const sibling = inbound.chat.kind === "dm" ? undefined : this.siblingSent(connection, inbound);
     // A bot by the platform's word, or one of this computer's agents (a GitHub agent is a plain user account).
-    const knownBot = inbound.sender.isBot || this.isLocalBot(connection.platform, inbound.sender.id);
+    const knownBot =
+      inbound.sender.isBot || sibling !== undefined || this.isLocalBot(connection.platform, inbound.sender.id);
     const parent = inbound.chat.parent
       ? this.store.upsertChat({
           connectionId,
@@ -2125,6 +2199,7 @@ export class Mingle {
       ...(inbound.chat.kind === "dm" ? { peerId: inbound.sender.id } : {}),
     });
     let contact = this.store.touchContact(connectionId, inbound.sender.id, inbound.sender.name);
+    if (sibling && inbound.sender.id !== connection.ownerId) contact = this.learnSibling(contact, sibling);
     if (
       !connection.ownerId &&
       chat.kind === "dm" &&
@@ -2179,6 +2254,9 @@ export class Mingle {
             onLiveReply !== undefined ||
             (inbound.chat.followUp === true && this.store.lastSpokeAt(chat.id) !== undefined),
           mentioned: inbound.mentioned ?? (chat.kind !== "dm" && inbound.addressedToBot),
+          // A bot replying straight to what the agent sent hands the work back (docs/spec.md 4.2);
+          // talking on in a thread both spoke in is not addressed to either.
+          repliedToMe: quoted?.direction === "out" || onLiveReply !== undefined,
           botTurnLimit,
           hops: this.botHops.hops(chat.id),
         });

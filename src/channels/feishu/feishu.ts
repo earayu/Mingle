@@ -334,8 +334,12 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
        * only as Feishu's "please upgrade the client" placeholder.
        */
       const hasOtherBots = async (chatId: string): Promise<boolean> => {
+        // Another of this computer's bots is in the group: known before Feishu lists it.
+        if (events.hasSiblingInChat?.(chatId)) return true;
         const known = otherBots.get(chatId);
-        if (known && Date.now() - known.at < OTHER_BOTS_TTL_MS) return known.yes;
+        // Once another bot has been seen there, it stays seen while the connection lasts: an
+        // expired lookup must not open a card it cannot read.
+        if (known?.yes || (known && Date.now() - known.at < OTHER_BOTS_TTL_MS)) return known.yes;
         const raw = channel?.rawClient;
         if (!raw) return true;
         const yes = await raw
@@ -355,6 +359,12 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
         if (otherBots.size > 2000) otherBots.delete(otherBots.keys().next().value as string);
         otherBots.set(chatId, { yes, at: Date.now() });
         return yes;
+      };
+      /** Another bot spoke in the group (or the group a thread is in): it is there. */
+      const sawBot = (chatId: string) => {
+        const group = groupThread(chatId)?.chat ?? chatId;
+        if (otherBots.size > 2000 && !otherBots.has(group)) otherBots.delete(otherBots.keys().next().value as string);
+        otherBots.set(group, { yes: true, at: Date.now() });
       };
       /** Reaction IDs of the processing emoji, so it can be swapped for DONE. */
       const reactions = new Map<string, string>();
@@ -498,6 +508,7 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
         const botIdentity = instance.botIdentity ?? { openId: bot.id, name: bot.name };
         const normalized = await lark.normalize(raw, { botIdentity, stripBotMentions: true });
         const app = item.sender?.sender_type === "app";
+        if (app && chatType === "group") sawBot(chatId);
         const senderName = app ? undefined : await userName(normalized.senderId);
         return build(instance, { ...normalized, raw, ...(senderName ? { senderName } : {}) }, app, name);
       };
@@ -596,6 +607,7 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
           inChat(message.chatId, async () => {
             const raw = message.raw as lark.RawMessageEvent | undefined;
             const isBot = raw?.sender?.sender_type === "app";
+            if (isBot && message.chatType === "group" && message.senderId !== bot.id) sawBot(message.chatId);
             remember(message.messageId);
             const name = message.chatType === "group" ? await chatName(message.chatId) : undefined;
             await catchUp(instance, message, name);
@@ -760,11 +772,13 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
           let textId = "";
           try {
             let last = "";
+            const all: string[] = [];
             if (message.text)
               last = textId = (
                 await channel.send(chatId, { markdown: postMentions(message.text, message.mentions) }, opts)
               ).messageId;
             remember(textId);
+            if (textId) all.push(textId);
             for (const file of message.files ?? []) {
               const source = await readFile(file.path);
               const name = file.name ?? basename(file.path);
@@ -773,16 +787,20 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
                 : { file: { source, fileName: name } };
               last = (await channel.send(chatId, input, opts)).messageId;
               remember(last);
+              all.push(last);
             }
+            // Quoted by its text, where there is one; a reply to any file finds it too.
+            const main = textId || last;
+            const ids = all.length > 1 ? { platformIds: all } : {};
             // Sent to a person by their open_id (openDirect): learn the direct chat's own ID.
             if (message.chat.platformId.startsWith("ou_")) {
               const chat = await channel.rawClient.im.v1.message
                 .get({ path: { message_id: last } })
                 .then((r) => r.data?.items?.[0]?.chat_id)
                 .catch(() => undefined);
-              if (chat) return { kind: "sent", platformId: last, chat };
+              if (chat) return { kind: "sent", platformId: main, ...ids, chat };
             }
-            return { kind: "sent", platformId: last, ...(opened ? { thread: opened } : {}) };
+            return { kind: "sent", platformId: main, ...ids, ...(opened ? { thread: opened } : {}) };
           } catch (error) {
             return withTextSent(sendFailure(error), textId);
           }

@@ -208,7 +208,8 @@ describe("waiting out a passing failure", () => {
     // Told in a message of its own (no live reply here), with the reset time.
     await until(() => channel.sent.length === 1);
     expect(channel.sent[0]?.text).toMatch(
-      /^Claude Code has used up its usage limit until \d\d:\d\d\. This message will wait and get a reply once it resets/,
+      // Near midnight the reset falls on the next day, and the time carries its date.
+      /^Claude Code has used up its usage limit until (\w{3} \d{1,2}, )?\d\d:\d\d\. This message will wait and get a reply once it resets/,
     );
     expect(mingle.store.waiting(agentId)[0]?.retryAt).toBe(resetsAt + 15_000);
 

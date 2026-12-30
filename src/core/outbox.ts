@@ -30,6 +30,8 @@ export interface SendRequest {
   readonly inChat?: boolean | undefined;
 }
 
+export type Sent = (connectionId: string, chats: readonly string[], platformIds: readonly string[]) => void;
+
 export interface SendReport {
   readonly messages: readonly Message[];
   readonly state: "sent" | "uncertain";
@@ -51,6 +53,8 @@ export class Outbox {
   private readonly replies: LiveReplies | undefined;
   /** Whether the harness only queued a message behind the agent's running turn (unseen so far). */
   private readonly queued: (agentId: string, messageId: string) => boolean;
+  /** A message went out, under these platform IDs, into a chat known by these platform IDs. */
+  private readonly onSent: Sent | undefined;
 
   constructor(
     store: Store,
@@ -58,7 +62,9 @@ export class Outbox {
     retryDelaysMs: readonly number[] = [1000, 3000, 9000],
     replies?: LiveReplies,
     queued: (agentId: string, messageId: string) => boolean = () => false,
+    onSent?: Sent,
   ) {
+    this.onSent = onSent;
     this.store = store;
     this.live = live;
     this.retryDelaysMs = retryDelaysMs;
@@ -141,8 +147,13 @@ export class Outbox {
               ...(quoted?.platformId ? { replyTo: quoted.platformId } : {}),
             })
           : intoLive;
-        if (result.kind === "sent")
-          result = { ...result, platformId: intoLive.kind === "sent" ? intoLive.platformId : result.platformId };
+        if (result.kind === "sent" && intoLive.kind === "sent" && files)
+          // The answer is the live reply; the files went after it, as messages of their own.
+          result = {
+            ...result,
+            platformId: intoLive.platformId,
+            platformIds: [intoLive.platformId, ...sentIds(result)],
+          };
       } else {
         // The first piece opens the thread; the rest follow it there.
         result = await this.attempt(live, {
@@ -173,6 +184,7 @@ export class Outbox {
         }
         if (thread) store.setMessageChat(record.id, thread);
         store.setOutboundResult(record.id, "sent", result.platformId);
+        this.recordSent(record.id, chat.connectionId, ref, result.platformId, sentIds(result));
         for (const d of result.degraded ?? []) degraded.add(d);
         sent.push(store.message(record.id) as Message);
         continue;
@@ -187,6 +199,7 @@ export class Outbox {
       if (result.textSent) {
         // The person has the text; only the files are missing. Say so, so nobody sends it twice.
         store.setOutboundResult(record.id, "sent", result.textSent.platformId);
+        this.recordSent(record.id, chat.connectionId, ref, result.textSent.platformId, []);
         if (!request.notice) this.markAnswered(agentId, chat.id, quoted, request);
         throw new MingleError(
           `send_${result.code}`,
@@ -202,6 +215,20 @@ export class Outbox {
     return report("sent");
   }
 
+  /**
+   * Every message one send became (the text, then each file) finds the stored message: a reply to
+   * any of them quotes it. Other bots of this computer's learn who sent it.
+   */
+  private recordSent(id: string, connectionId: string, ref: ChatRef, primary: string, all: readonly string[]): void {
+    const others = [...new Set(all)].filter((p) => p && p !== primary);
+    if (others.length) this.store.addMessagePlatformIds(id, others);
+    const chatId = this.store.message(id)?.chatId;
+    const stored = chatId ? this.store.chat(chatId) : undefined;
+    const parent = stored?.parentId ? this.store.chat(stored.parentId)?.platformId : ref.parent?.platformId;
+    const chats = [ref.platformId, ...(parent ? [parent] : [])];
+    this.onSent?.(connectionId, chats, [primary, ...others]);
+  }
+
   private async attempt(
     live: ChannelConnection,
     message: Parameters<ChannelConnection["send"]>[0],
@@ -215,7 +242,8 @@ export class Outbox {
       result = await live.send(textSent ? { ...message, text: "" } : message);
     }
     if (!textSent) return result;
-    if (result.kind === "sent") return { ...result, platformId: textSent.platformId };
+    if (result.kind === "sent")
+      return { ...result, platformId: textSent.platformId, platformIds: [textSent.platformId, ...sentIds(result)] };
     if (result.kind === "failed") return { ...result, textSent };
     return result;
   }
@@ -367,4 +395,9 @@ function sentFile(path: string): { ref: string; name: string; size?: number } {
     size = statSync(path).size;
   } catch {}
   return { ref: path, name: basename(path), ...(size !== undefined ? { size } : {}) };
+}
+
+/** All the messages a send became, the main one included. */
+function sentIds(result: SendResult): readonly string[] {
+  return result.kind === "sent" ? [result.platformId, ...(result.platformIds ?? [])] : [];
 }
