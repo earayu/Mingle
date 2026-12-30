@@ -126,8 +126,13 @@ export interface HarnessEvents {
    */
   onTurnStarted(self?: boolean): void;
   onTurnEnded(outcome: TurnEnd): void;
-  /** Something visible happened inside a turn: reasoning, text, or a tool call. */
-  onActivity(kind: "thinking" | "tool", detail?: string): void;
+  /**
+   * Something visible happened inside a turn: reasoning, text, or a tool call (its name, and its
+   * input where the harness gives it when the call starts).
+   */
+  onActivity(kind: "thinking" | "tool", detail?: string, input?: string): void;
+  /** The root agent's tool call got its input after it started (it streams in on some harnesses). */
+  onToolInput?(tool: string, input: string): void;
   /** The root agent finished a tool call: its name and, where the harness reports it, its input. */
   onAction?(tool: string, input?: string): void;
   /** What the turn that just ended cost, once the harness reports it. */
@@ -894,7 +899,10 @@ export function oarHarness(source: RuntimeSource = defaultRuntimes, options: { v
             break;
           case "tool_call_input": {
             const call = calls.get(event.callId);
-            if (call) calls.set(event.callId, { ...call, input: event.input });
+            if (call) {
+              calls.set(event.callId, { ...call, input: event.input });
+              if (event.input) events.onToolInput?.(call.tool, event.input);
+            }
             break;
           }
           case "tool_call_ended": {
@@ -951,7 +959,7 @@ export function oarHarness(source: RuntimeSource = defaultRuntimes, options: { v
             events.onCompaction?.(event.outcome, event.trigger, event.reason);
             break;
           case "tool_call_started":
-            events.onActivity("tool", (event as { tool?: string }).tool);
+            events.onActivity("tool", event.tool, event.input);
             break;
           case "reasoning":
           case "text_delta":
