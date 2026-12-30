@@ -3,9 +3,10 @@
  * other. Pure, so the rules can be read and tested in one place.
  *
  * - A person: every direct message; in a group, an @-mention or a reply to the agent.
- * - Another bot: never wakes it by a reply or in a direct message (even one that writes its name),
- *   only by @-mentioning it in the text of a group message. Replies between bots happen by
- *   themselves; writing someone's name is a deliberate handoff.
+ * - Another bot: never in a direct message (even one that writes its name), never by talking in
+ *   the group or a thread the agent spoke in. In a group or thread, only a deliberate handoff wakes
+ *   it: @-mentioning it in the text, or replying straight to a message the agent sent (or to its
+ *   live reply). What bots broadcast to the group stays background and is not overheard either.
  * - The brake: in each chat, count the turns bots started since a person last spoke there. After
  *   the group limit, bots stop waking the agent in that chat until a person speaks again.
  */
@@ -21,6 +22,11 @@ export interface TriggerInput {
   readonly mentioned: boolean;
   /** @-mentioned, or a reply to the agent, as the platform or the stored quote says. */
   readonly addressed: boolean;
+  /**
+   * Quotes a message the agent sent, or its live reply. Never set by a thread being one
+   * conversation the agent spoke in: that is not a reply to it.
+   */
+  readonly repliedToMe?: boolean;
   /** Turns bots started in this chat since a person last spoke there. */
   readonly hops: number;
   /** Threads inherit their group's limit but count independently. */
@@ -37,7 +43,7 @@ export type Trigger = "wake" | "background" | "brake";
 export function trigger(input: TriggerInput): Trigger {
   if (!input.bot) return input.dm || input.addressed ? "wake" : "background";
   // A direct message is never a handoff between bots, whatever the platform can report about mentions.
-  if (input.dm || !input.mentioned) return "background";
+  if (input.dm || !(input.mentioned || input.repliedToMe)) return "background";
   return input.hops >= (input.botTurnLimit ?? MAX_BOT_HOPS) ? "brake" : "wake";
 }
 

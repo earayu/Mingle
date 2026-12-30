@@ -610,7 +610,8 @@ describe("feishu connection", () => {
       replyTo: "om_1",
       files: [{ path: join(dir, "plan.pdf") }, { path: join(dir, "map.png") }],
     });
-    expect(result).toEqual({ kind: "sent", platformId: "om_out_3" });
+    // Quoted by its text; a reply to either file finds the same message (MING-305).
+    expect(result).toEqual({ kind: "sent", platformId: "om_out_1", platformIds: ["om_out_1", "om_out_2", "om_out_3"] });
     expect(lark.sent.map((s) => Object.keys(s.input as object)[0])).toEqual(["markdown", "file", "image"]);
     expect(lark.sent[0]?.opts).toEqual({ replyTo: "om_1" });
 
@@ -982,6 +983,65 @@ describe("feishu reactions and live cards", () => {
     expect(lark.deleted).toEqual([]);
     expect(lark.sent).toEqual([]);
     await connection.close();
+  });
+
+  it("opens no card once another bot speaks in the group, or another of this computer's bots is there (MING-305)", async () => {
+    const lark = fakeLark();
+    const channel = feishuChannel({ api: fakeApi({ activated: () => true }), createChannel: () => lark.channel });
+    const received: InboundMessage[] = [];
+    const connection = await channel.connect(
+      { appId: "cli_1", appSecret: "s" },
+      {
+        onMessage: (m) => received.push(m),
+        onState: () => {},
+        onMembership: () => {},
+      },
+    );
+    const solo = { platformId: "oc_solo", kind: "group" as const };
+    // Feishu lists no other bot there yet: the card streams.
+    expect(await connection.startLive?.(solo, { replyTo: "om_1", initial: "…" })).toBeDefined();
+    expect(lark.cards).toHaveLength(1);
+
+    // Another bot speaks there: no more cards, whatever the cached member list said.
+    await lark.emit(
+      "message",
+      message({
+        messageId: "om_bot",
+        chatId: "oc_solo",
+        senderId: "ou_ci",
+        mentionedBot: false,
+        raw: { sender: { sender_id: { open_id: "ou_ci" }, sender_type: "app" }, message: {} },
+      }),
+    );
+    await until(() => received.length === 1, 2000);
+    expect(await connection.startLive?.(solo, { replyTo: "om_2", initial: "…" })).toBeUndefined();
+    expect(
+      await connection.startLive?.(
+        { platformId: "oc_solo:om_root", kind: "thread" },
+        { replyTo: "om_3", initial: "…" },
+      ),
+    ).toBeUndefined();
+
+    expect(lark.cards).toHaveLength(1);
+    await connection.close();
+
+    // Another of this computer's bots is in the group: known before Feishu lists it there.
+    const again = fakeLark();
+    const second = await feishuChannel({
+      api: fakeApi({ activated: () => true }),
+      createChannel: () => again.channel,
+    }).connect(
+      { appId: "cli_1", appSecret: "s" },
+      {
+        onMessage: () => {},
+        onState: () => {},
+        onMembership: () => {},
+        hasSiblingInChat: (chat) => chat === "oc_solo",
+      },
+    );
+    expect(await second.startLive?.(solo, { replyTo: "om_4", initial: "…" })).toBeUndefined();
+    expect(again.cards).toHaveLength(0);
+    await second.close();
   });
 
   const liveCard = async () => {
