@@ -554,16 +554,13 @@ export const securityPage = {
       "How Mingle keeps your coding agent and chat data private: no Mingle server, outbound official bot APIs, 127.0.0.1 local console, OS Keychain credentials, owner approval gates, and MIT open-source code.",
     eyebrow: "Architecture & Security",
     h1: "Runs on your computer.<br><span>No Mingle server to trust.</span>",
-    lead: "Mingle is a local runtime on your own machine—there is no Mingle backend in the path of your chats, no cloud bridge and no user account. The one thing it sends is an anonymous daily usage ping, shown in full below. Here is the exact data flow, credential model, and access control architecture.",
-    metaNote: "127.0.0.1 only · OS Keychain / DPAPI / Secret Service · No chat relay · Anonymous ping, off-able · MIT",
+    lead: "Mingle is a local runtime on your own machine—there is no Mingle backend in the path of your chats, no cloud bridge and no user account. Here is the exact data flow, credential model, and access control architecture.",
+    metaNote: "127.0.0.1 only · OS Keychain / DPAPI / Secret Service · No chat relay · MIT",
     factsEyebrow: "Verifiable facts",
     factsTitle: "Security model at a glance.",
     factsHeaders: ["Dimension", "How Mingle works"],
     factsRows: [
-      [
-        "Mingle cloud server",
-        "None in the path of your chats: no relay and no Mingle account. The website's /ping endpoint only counts the anonymous daily usage ping described below.",
-      ],
+      ["Mingle cloud server", "None in the path of your chats: no relay and no Mingle account."],
       [
         "Message path",
         "Chat app official API ↔ Mingle on your computer ↔ your local coding agent harness ↔ your model provider. Mingle never sits in the cloud in between.",
@@ -594,19 +591,6 @@ export const securityPage = {
         "Owners can send /stop in chat to halt the current turn immediately. The entire codebase is MIT open source on GitHub, with private security advisories enabled.",
       ],
     ],
-    pingEyebrow: "Anonymous usage ping",
-    pingTitle: "The one thing Mingle sends, in full.",
-    pingLead:
-      "To know how many people use Mingle, and on which versions and systems, the running Mingle posts this to mingle.build/ping at most once a day. anonId is a SHA-256 of a random secret that never leaves your computer and the current month, so it changes every month and cannot follow a device over time. No names, paths, host names, chats, environment variables, keys or IP address: the server never reads the IP or any other header. Turn it off in Settings → About, with mingle telemetry off, or with DO_NOT_TRACK=1 or MINGLE_TELEMETRY=0.",
-    pingLabel: "POST https://mingle.build/ping",
-    pingJson: `{
-  "v": 1,
-  "anonId": "3f9c2a…e07b",
-  "version": "0.4.29",
-  "os": "darwin",
-  "arch": "arm64",
-  "mode": "desktop"
-}`,
     pillarsEyebrow: "Design boundaries",
     pillarsTitle: "Four layers that keep your machine and quota safe.",
     pillars: [
@@ -653,16 +637,13 @@ export const securityPage = {
       "Mingle 的本地安全架构说明：无 Mingle 服务端、纯本机出站官方接口、控制台仅监听 127.0.0.1、系统钥匙串存凭据、公开平台陌生人审批与 MIT 开源可审计。",
     eyebrow: "架构与安全",
     h1: "完全跑在你自己的电脑上，<br><span>没有需要信任的 Mingle 服务器。</span>",
-    lead: "Mingle 是运行在你本机的开源程序——聊天不经过任何 Mingle 后端，没有云端中转、没有账号体系。它唯一主动发出的是每天一次的匿名活跃统计，下面原样公开。下面完整列出数据流向、凭据存储与防滥用权限机制。",
-    metaNote: "仅监听 127.0.0.1 · 系统钥匙串 / DPAPI / Secret Service · 无聊天中转 · 匿名活跃统计可关 · MIT 开源",
+    lead: "Mingle 是运行在你本机的开源程序——聊天不经过任何 Mingle 后端，没有云端中转、没有账号体系。下面完整列出数据流向、凭据存储与防滥用权限机制。",
+    metaNote: "仅监听 127.0.0.1 · 系统钥匙串 / DPAPI / Secret Service · 无聊天中转 · MIT 开源",
     factsEyebrow: "可核验的架构事实",
     factsTitle: "安全模型一览。",
     factsHeaders: ["维度", "Mingle 的实际做法"],
     factsRows: [
-      [
-        "Mingle 云端服务器",
-        "聊天路径上不存在：没有中转节点、没有账号。官网的 /ping 只统计下文所述的匿名每日活跃心跳。",
-      ],
+      ["Mingle 云端服务器", "聊天链路上不存在：没有云端中转，也没有 Mingle 账号。"],
       [
         "消息流转路径",
         "聊天软件官方接口 ↔ 你电脑上的 Mingle ↔ 本机 coding agent harness ↔ 你自己的模型提供商。中间不经过任何 Mingle 服务器。",
@@ -693,19 +674,6 @@ export const securityPage = {
         "Owner 随时可在聊天里发 /stop 立即中断当前任务。完整源码以 MIT 协议开源在 GitHub，并开启私密安全漏洞通道。",
       ],
     ],
-    pingEyebrow: "匿名活跃统计",
-    pingTitle: "Mingle 唯一主动发出的内容，原样公开。",
-    pingLead:
-      "为了知道有多少人在用 Mingle、用的是哪些版本和系统，运行中的 Mingle 每天最多向 mingle.build/ping 发送一次下面这段内容。anonId 是本机随机盐（从不离开你的电脑）加当前月份的 SHA-256，每月自动更换，无法长期追踪同一台设备。不含任何名称、路径、主机名、聊天、环境变量、密钥或 IP：服务端不读取 IP 或任何其他请求头。可在「设置 → 关于」、用 mingle telemetry off，或设置 DO_NOT_TRACK=1、MINGLE_TELEMETRY=0 关闭。",
-    pingLabel: "POST https://mingle.build/ping",
-    pingJson: `{
-  "v": 1,
-  "anonId": "3f9c2a…e07b",
-  "version": "0.4.29",
-  "os": "darwin",
-  "arch": "arm64",
-  "mode": "desktop"
-}`,
     pillarsEyebrow: "安全边界",
     pillarsTitle: "四层防护，守住本机数据与模型额度。",
     pillars: [

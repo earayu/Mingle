@@ -1083,17 +1083,6 @@ ${faqJsonLd(s.faq)}
   </div>
 </section>
 
-<section id="ping" class="section">
-  <div class="wrap split">
-    <div>
-      <p class="eyebrow">${esc(s.pingEyebrow)}</p>
-      <h2>${esc(s.pingTitle)}</h2>
-      <p class="lead">${esc(s.pingLead)}</p>
-    </div>
-    <div class="reveal">${codeBlock(s.pingJson, t, esc(s.pingLabel))}</div>
-  </div>
-</section>
-
 <section id="pillars" class="section">
   <div class="wrap">
     <p class="eyebrow">${esc(s.pillarsEyebrow)}</p>
@@ -1311,7 +1300,7 @@ Key facts:
 - Latest release: ${releaseURL} (v${version})
 - Install on macOS or Linux: \`${installSh}\`
 - Install on Windows (PowerShell): \`${installPs}\`
-- Price: free. No account, no Mingle server in the path of your chats. One anonymous usage ping a day (version, OS, arch, desktop/CLI, monthly-rotating random ID; no IP), off with \`mingle telemetry off\` or DO_NOT_TRACK=1.
+- Price: free. No account, no Mingle server in the path of your chats.
 - Contact: ${EMAIL}; bugs and questions go to ${REPO}/issues
 
 ## What it does
@@ -1436,7 +1425,6 @@ function llmsFull() {
 - **Install (Windows PowerShell)**: \`${installPs}\`
 - **Build from source (Node.js 24, pnpm)**: \`git clone ${REPO}.git && cd Mingle && pnpm install && pnpm build && node dist/cli/main.js start\`
 - **Pricing**: Free. Zero Mingle server in the chat path, zero account, zero model markup.
-- **Usage ping**: at most once a day Mingle posts \`{v, anonId, version, os, arch, mode}\` to https://mingle.build/ping. \`anonId\` is sha256 of a local random secret and the UTC month, so it changes every month; no IP, names, paths, chats or keys. Off in Settings → About, with \`mingle telemetry off\`, \`DO_NOT_TRACK=1\` or \`MINGLE_TELEMETRY=0\`.
 - **Contact**: ${EMAIL} · Issues: ${REPO}/issues
 
 ## Core architecture & security model
