@@ -1201,6 +1201,7 @@ const Work = memo(function Work({
                     selected={selected === task.id}
                     onOpen={() => onOpen(task.id)}
                     onDropped={() => onDropped("tasks", task.id)}
+                    onChanged={() => void onRetry()}
                   />
                 );
               }
@@ -1352,7 +1353,8 @@ function LineIcon() {
 /**
  * A piece of work the agent does beside the conversation (docs/spec.md 4.13): what it is, where it
  * came from and where it stands, and what it is on right now. The whole card opens the task's page;
- * work under way also has "stop", asked once in place.
+ * work under way also has "stop", asked once in place; work that stopped before finishing has
+ * "continue" (docs/spec.md 4.13 "等回复与已暂停").
  */
 function LineRow({
   agentId,
@@ -1360,12 +1362,15 @@ function LineRow({
   selected,
   onOpen,
   onDropped,
+  onChanged,
 }: {
   agentId: string;
   task: Task;
   selected: boolean;
   onOpen: () => void;
   onDropped: () => void;
+  /** Continued: the list catches up. */
+  onChanged: () => void;
 }) {
   const { t } = useI18n();
   const state = task.line ?? "waiting";
@@ -1383,6 +1388,22 @@ function LineRow({
   }, [confirming]);
   const step = state === "running" && task.step ? stepLabel(task.step, t) : null;
   const now = step ? [step.label, step.detail].filter(Boolean).join(": ") : null;
+  // What it rests on: the answer it asked for, or nothing (it stopped short).
+  const waitingFor = state === "waiting" && task.waitingFor ? t("line.waitingFor", { what: task.waitingFor }) : null;
+  const pausedHint = state === "paused" && !task.progress ? t("line.pausedHint") : null;
+  const below = now ? `▸ ${now}` : (waitingFor ?? task.progress ?? pausedHint);
+  const keepGoing = async () => {
+    setBusy(true);
+    setFailure(null);
+    try {
+      await api.continueTask(agentId, task.id);
+    } catch (error) {
+      if (!(error instanceof ApiError && error.status === 409)) setFailure(errorText(t, error));
+    } finally {
+      setBusy(false);
+      onChanged();
+    }
+  };
   return (
     <div
       className={`group relative flex flex-col gap-1 px-4 py-3 transition-colors duration-[120ms] ${selected ? "bg-accent-tint shadow-[inset_2px_0_0_var(--color-accent)]" : confirming ? "bg-bg2" : "hover:bg-bg2"}`}
@@ -1434,12 +1455,24 @@ function LineRow({
           {lineLabel(task, t)}
         </span>
       </span>
-      {active && state !== "error" && (now || task.progress) ? (
+      {active && state !== "error" && below ? (
         <span
-          className={`truncate pl-[18px] text-caption text-ink3 ${now ? "font-mono" : ""}`}
-          title={now ?? task.progress ?? undefined}
+          className={`truncate pl-[18px] text-caption ${waitingFor ? "text-ink2" : "text-ink3"} ${now ? "font-mono" : ""}`}
+          title={below}
         >
-          {now ? `▸ ${now}` : task.progress}
+          {below}
+        </span>
+      ) : null}
+      {state === "paused" && !confirming ? (
+        <span className="relative z-10 flex justify-end pt-0.5">
+          <Button
+            small
+            disabled={busy}
+            aria-label={t("line.continueLabel", { title: task.title })}
+            onClick={() => void keepGoing()}
+          >
+            {t("line.continue")}
+          </Button>
         </span>
       ) : null}
       {state === "done" && task.summary ? (

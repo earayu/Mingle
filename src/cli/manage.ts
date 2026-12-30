@@ -1232,6 +1232,7 @@ interface TaskDetail {
   brief: string | null;
   summary: string | null;
   progress: string | null;
+  waitingFor?: string | null;
   error: string | null;
   createdAt: number;
   source: { id: string; sender: string | null; body: string; createdAt: number } | null;
@@ -1262,6 +1263,14 @@ async function taskCommand(action: string | undefined, args: string[], flags: Fl
       const { call, base } = scope(flags, usage.replace(/^usage: /, ""));
       const task = await call<{ id: string; title: string }>("POST", `${base}/tasks/${enc(id)}/retry`);
       print(task, () => `${task.id} (${task.title}) starts again from where it stopped`);
+      return true;
+    }
+    case "continue": {
+      const usage = "usage: mingle task continue <task-id>";
+      const id = need(args[0], "task_id_required", usage);
+      const { call, base } = scope(flags, usage.replace(/^usage: /, ""));
+      const task = await call<{ id: string; title: string }>("POST", `${base}/tasks/${enc(id)}/continue`);
+      print(task, () => `${task.id} (${task.title}) carries on from where it stopped`);
       return true;
     }
     case "stop": {
@@ -1313,6 +1322,15 @@ function taskText(task: TaskDetail): string {
   }
   if (task.summary) lines.push("", "summary:", task.summary);
   if (task.error) lines.push("", `error: ${task.error}`);
-  else if (task.progress && task.line !== "done") lines.push("", `progress: ${task.progress}`);
+  else {
+    const where = [
+      task.progress && task.line !== "done" ? `progress: ${task.progress}` : "",
+      task.line === "waiting" && task.waitingFor ? `waiting for: ${task.waitingFor}` : "",
+      task.line === "paused"
+        ? `paused: it stopped before finishing; continue it with: mingle task continue ${task.id}`
+        : "",
+    ].filter(Boolean);
+    if (where.length) lines.push("", ...where);
+  }
   return lines.join("\n");
 }

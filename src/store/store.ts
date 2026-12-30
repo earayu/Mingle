@@ -250,6 +250,11 @@ export interface Task {
   threadChat: string | null;
   /** How far the line is, in one line: the latest it said in its thread or reported with `task status`. */
   progress: string | null;
+  /**
+   * What the line waits for before it can go on, in one line (`task wait`): someone's answer to what
+   * it asked. Null while it works, and when it rests without having asked anything (paused).
+   */
+  waitingFor: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -1955,6 +1960,7 @@ export class Store {
       lineError: string | null;
       threadChat: string;
       progress: string;
+      waitingFor: string | null;
     }>,
   ): void {
     const columns: Record<string, string> = {
@@ -1964,6 +1970,7 @@ export class Store {
       lineError: "line_error",
       threadChat: "thread_chat",
       progress: "progress",
+      waitingFor: "waiting_for",
     };
     const sets: string[] = [];
     const values: (string | null)[] = [];
@@ -2086,8 +2093,10 @@ export class Store {
   }
 
   setTaskStatus(agentId: string, id: string, status: TaskStatus): Task | undefined {
+    // Finished or dropped work waits for nobody (docs/spec.md 4.13).
+    const waiting = status === "done" || status === "closed" ? ", waiting_for = NULL" : "";
     this.db
-      .prepare("UPDATE tasks SET status = ?, updated_at = ? WHERE id = ? AND agent_id = ?")
+      .prepare(`UPDATE tasks SET status = ?${waiting}, updated_at = ? WHERE id = ? AND agent_id = ?`)
       .run(status, this.now(), id, agentId);
     return this.task(agentId, id);
   }
@@ -2609,6 +2618,7 @@ function toTask(r: Row): Task {
     lineError: str(r.line_error),
     threadChat: str(r.thread_chat),
     progress: str(r.progress),
+    waitingFor: str(r.waiting_for),
     createdAt: Number(r.created_at),
     updatedAt: Number(r.updated_at),
   };

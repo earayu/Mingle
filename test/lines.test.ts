@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Lines, MAX_LINES } from "../src/core/lines.ts";
 import { renderManual } from "../src/core/manual.ts";
 import { type Harness, type HarnessEvents, oarHarness } from "../src/harness/harness.ts";
-import { messageIds, type Rig, rig, runCli, runCliNode, until } from "./helpers.ts";
+import { messageIds, nudged, type Rig, rig, runCli, runCliNode, until } from "./helpers.ts";
 
 /** Several things at once (docs/spec.md 4.13): lines beside the main session. */
 
@@ -413,8 +413,9 @@ describe("lines", () => {
           id: "s1",
           resumed: false,
           deliver: async (text: string) => {
-            inputs.push(text);
             e.onTurnStarted();
+            if (nudged(text, () => e.onTurnEnded({ kind: "completed" }))) return { outcome: "prompted" as const };
+            inputs.push(text);
             return { outcome: "prompted" as const };
           },
           background: () => background,
@@ -542,9 +543,11 @@ describe("lines", () => {
         emit = (event) => observer({ agentPath: [], ...event });
         return () => {};
       },
-      deliver: async () => {
-        delivered++;
+      deliver: async (input: unknown) => {
         emit({ kind: "turn_started" });
+        if (nudged(input, () => emit({ kind: "turn_ended", outcome: { kind: "completed" } })))
+          return { landed: "prompted" as const };
+        delivered++;
         return { landed: "prompted" as const };
       },
       abort: async () => ({ kind: "accepted" as const }),
@@ -614,9 +617,11 @@ describe("lines", () => {
         emit = (event) => observer({ agentPath: [], ...event });
         return () => {};
       },
-      deliver: async () => {
-        delivered++;
+      deliver: async (input: unknown) => {
         emit({ kind: "turn_started" });
+        if (nudged(input, () => emit({ kind: "turn_ended", outcome: { kind: "completed" } })))
+          return { landed: "prompted" as const };
+        delivered++;
         return { landed: "prompted" as const };
       },
       abort: async () => ({ kind: "accepted" as const }),
@@ -677,8 +682,9 @@ describe("lines", () => {
           id: `s${n}`,
           resumed: n > 1,
           deliver: async (input: string) => {
-            delivered.push(input);
             e.onTurnStarted();
+            if (nudged(input, () => e.onTurnEnded({ kind: "completed" }))) return { outcome: "prompted" as const };
+            delivered.push(input);
             return { outcome: "prompted" as const };
           },
           abort: async () => false,
@@ -708,7 +714,8 @@ describe("lines", () => {
     });
     lines.start(task);
     await until(() => delivered.length === 1);
-    // Turn 1 ends -> rest() enters letGo(), which blocks on s1.dispose().
+    // Turn 1 ends waiting for an answer (`task wait`) -> rest() enters letGo(), which blocks on s1.dispose().
+    mingle.store.updateLine(task.id, { waitingFor: "Alice's answer" });
     events?.onTurnEnded({ kind: "completed" });
     // A follow-up arrives while s1.dispose() is still in flight, starting run 2.
     lines.wake(task.id, "follow-up");
@@ -757,8 +764,9 @@ describe("lines", () => {
               rejectedOnce = true;
               return { outcome: "rejected" as const, reason: "turn ending" };
             }
-            delivered.push(input);
             e.onTurnStarted();
+            if (nudged(input, () => e.onTurnEnded({ kind: "completed" }))) return { outcome: "prompted" as const };
+            delivered.push(input);
             return { outcome: "prompted" as const };
           },
           abort: async () => false,
@@ -815,8 +823,9 @@ describe("lines", () => {
           id: `s${resumes.length}`,
           resumed: Boolean(options.resume),
           deliver: async (input: string) => {
-            delivered.push(input);
             e.onTurnStarted();
+            if (nudged(input, () => e.onTurnEnded({ kind: "completed" }))) return { outcome: "prompted" as const };
+            delivered.push(input);
             return { outcome: "prompted" as const };
           },
           abort: async () => false,

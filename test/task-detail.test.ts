@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { Lines, redact } from "../src/core/lines.ts";
 import type { Harness, HarnessEvents } from "../src/harness/harness.ts";
 import { TASK_ACTIONS } from "../src/store/store.ts";
-import { messageIds, type Rig, rig, runCli, until } from "./helpers.ts";
+import { messageIds, nudged, type Rig, rig, runCli, until } from "./helpers.ts";
 
 /** A task in full, from the console (docs/spec.md 4.13 "任务详情"): steps, notes, and trying again. */
 
@@ -35,8 +35,9 @@ describe("task steps", () => {
         return {
           id: "s1",
           resumed: false,
-          deliver: async () => {
+          deliver: async (input: string) => {
             e.onTurnStarted();
+            nudged(input, () => e.onTurnEnded({ kind: "completed" }));
             return { outcome: "prompted" as const };
           },
           abort: async () => false,
@@ -155,7 +156,9 @@ describe("task page", () => {
     expect(detail).toMatchObject({
       id: task.id,
       title: "Fix the login",
-      line: "waiting",
+      // It answered without finishing or saying what it waits for: paused, not waiting for a reply.
+      line: "paused",
+      waitingFor: null,
       brief: "Safari only. Open a PR.",
     });
     expect(detail.source).toMatchObject({ body: "@Alex Fix the login on Safari", sender: "Zhang San" });
