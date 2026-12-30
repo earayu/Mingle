@@ -46,7 +46,7 @@ const LINE_WRITES: readonly (readonly [string, RegExp])[] = [
   ["POST", /^\/v1\/agent\/messages\/(reply|send)$/],
   ["POST", /^\/v1\/agent\/files\/[^/]+\/download$/],
   ["POST", /^\/v1\/agent\/tasks\/[^/]+\/done$/],
-  ["POST", /^\/v1\/agent\/tasks\/progress$/],
+  ["POST", /^\/v1\/agent\/tasks\/(progress|wait)$/],
   // Only to close its own task, when someone says to stop (checked in the route).
   ["PATCH", /^\/v1\/agent\/tasks\/[^/]+$/],
 ];
@@ -73,7 +73,7 @@ const SELF_ROUTES: readonly (readonly [string, RegExp])[] = [
   ["POST", /^\/messages\/(retry|ignore)$/],
   // Its own tasks in full, starting work that stopped with an error again, stopping one (docs/spec.md 4.13).
   ["GET", /^\/tasks\/[^/]+$/],
-  ["POST", /^\/tasks\/[^/]+\/(retry|stop)$/],
+  ["POST", /^\/tasks\/[^/]+\/(retry|continue|stop)$/],
   // Names of its variables, never values (docs/spec.md 4.4): set and delete only.
   ["GET", /^\/env$/],
   ["PUT", /^\/env\/[^/]+$/],
@@ -222,6 +222,7 @@ export function createApi(mingle: Mingle): Hono<Env> {
         title: t.title,
         status: t.status,
         line: t.lineState,
+        waitingFor: t.waitingFor,
         from: t.fromMessage,
         chat: t.fromChat,
       }));
@@ -627,6 +628,29 @@ export function createApi(mingle: Mingle): Hono<Env> {
     if (!text?.trim())
       throw new MingleError("text_required", 'say how far you are: mingle task status "Found the cause"');
     return c.json(mingle.taskProgress(agent.id, line, text));
+  });
+
+  /**
+   * A line says what it waits for, then ends its turn (docs/spec.md 4.13 "等回复与已暂停"): the
+   * console shows it as waiting for a reply, with this, instead of as paused.
+   */
+  app.post("/v1/agent/tasks/wait", async (c) => {
+    const agent = c.get("agent");
+    const line = c.get("line");
+    if (!line) {
+      throw new MingleError(
+        "line_only",
+        "task wait is how a line says it waits for someone's answer; you are the main session",
+        403,
+      );
+    }
+    const { text } = await c.req.json<{ text?: string }>();
+    if (!text?.trim())
+      throw new MingleError(
+        "text_required",
+        'say who you wait for, and for what: mingle task wait "Waiting for Sam to approve the permissions"',
+      );
+    return c.json(mingle.taskWait(agent.id, line, text));
   });
 
   app.patch("/v1/agent/tasks/:id", async (c) => {
@@ -1790,6 +1814,8 @@ export function createApi(mingle: Mingle): Hono<Env> {
       line: state,
       summary: t.summary,
       progress: t.progress,
+      /** What its line waits for, while it rests waiting for a reply. */
+      waitingFor: state === "waiting" ? t.waitingFor : null,
       error: t.lineError,
       createdAt: t.createdAt,
       updatedAt: t.updatedAt,
@@ -1837,6 +1863,11 @@ export function createApi(mingle: Mingle): Hono<Env> {
     const task = mingle.ownerTellTask(c.req.param("id"), c.req.param("taskId"), typeof text === "string" ? text : "");
     return c.json(taskView(task));
   });
+
+  /** The owner wakes unfinished work that is not running (docs/spec.md 4.13 "等回复与已暂停"). */
+  app.post("/v1/admin/agents/:id/tasks/:taskId/continue", (c) =>
+    c.json(taskView(mingle.continueTask(c.req.param("id"), c.req.param("taskId")))),
+  );
 
   /** The owner starts work that stopped with an error again. */
   app.post("/v1/admin/agents/:id/tasks/:taskId/retry", (c) =>
@@ -2370,12 +2401,18 @@ export function listen(app: Hono<Env>, port: number): Promise<{ url: string; clo
 }
 
 /** How a line's work reads to the owner: under way, waiting its turn, waiting for a reply, done, broken. */
-function lineState(task: Task): "running" | "queued" | "waiting" | "done" | "error" | "stopped" {
+/**
+ * Where a task's line stands, for the console. Resting unfinished is "waiting" only when the line
+ * said what it waits for (`task wait`); otherwise it stopped short and is "paused", with a way to
+ * continue it (docs/spec.md 4.13 "等回复与已暂停").
+ */
+function lineState(task: Task): "running" | "queued" | "waiting" | "paused" | "done" | "error" | "stopped" {
   if (task.lineState === "error") return "error";
   if (task.lineState === "ended" || task.status === "closed") return "stopped";
   if (task.status === "done") return "done";
   if (task.lineState === "queued") return "queued";
-  return task.lineState === "running" ? "running" : "waiting";
+  if (task.lineState === "running") return "running";
+  return task.waitingFor ? "waiting" : "paused";
 }
 
 /** A JSON body as an object to read fields from: `null`, a list or a value reads as having none. */

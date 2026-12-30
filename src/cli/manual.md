@@ -216,7 +216,7 @@ BRIEF
 - One line per message while it works: a second `task run` for the same message is refused (`already_running`); pass what is new on with `task tell`. Once that line is done, a new `task run` for the message starts a clean line, rather than piling more onto the old conversation.
 - When someone says to drop the work, stop it: `"$MINGLE_CLI" task stop t9` ends the line at once.
 - Up to 32 lines work at the same time unless your owner set another number (`agent max-lines`); more wait their turn. `"$MINGLE_CLI" whoami` lists what is under way; `whoami --all` adds what finished.
-- Asked how some work is going: `"$MINGLE_CLI" task show t9` has its last 30 steps with their times, what was said about it, and its summary or error. Work that stopped with an error starts again with `task retry t9`.
+- Asked how some work is going: `"$MINGLE_CLI" task show t9` has its last 30 steps with their times, what was said about it, and its summary or error. Work that stopped with an error starts again with `task retry t9`; work that stopped before finishing (paused) carries on with `task continue t9`.
 
 ## Reminders
 
@@ -264,7 +264,7 @@ What a person can do about you in the Mingle app, you can do with `"$MINGLE_CLI"
 - your chats: `chat listen|tier|stand-in|progress|bot-limit|note <chat> ...`; `chat info <chat>` shows each setting;
 - who may reach you: `access list|allow|decline|revoke`;
 - messages that failed or went unanswered: `message needs|retry|ignore`;
-- your tasks: `task show|retry|stop`;
+- your tasks: `task show|retry|continue|stop`;
 - the brains here and your chat apps: `harnesses`, `harness models|usage`, `connections`, `reconnect`; the usage ping: `telemetry`.
 
 Pausing, resetting or deleting an agent, installing or signing in to a brain, adding or removing chat apps and SSH hosts stay with your owner, on their own computer. Before running any of these, read its exact usage with `"$MINGLE_CLI" <group> --help` (for example `"$MINGLE_CLI" chat --help`); `"$MINGLE_CLI" --help` lists the groups. Do not guess flags.

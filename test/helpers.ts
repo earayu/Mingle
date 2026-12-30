@@ -454,3 +454,15 @@ export function driveInbound(store: Store, id: string, state: InboundState): voi
     if (store.moveInbound([id], event).length !== 1) throw new Error(`${id} could not ${event}`);
   }
 }
+
+/**
+ * A line told to carry on after it stopped short (docs/spec.md 4.13 "等回复与已暂停"). Fake
+ * harnesses that drive turns by hand use this to end such a turn at once, as a line with nothing
+ * more to do would: the line then rests as before.
+ */
+export function nudged(input: unknown, end: () => void): boolean {
+  const text = typeof input === "string" ? input : JSON.stringify(input);
+  if (!text?.includes("[mingle] Your turn ended")) return false;
+  setTimeout(end, 0);
+  return true;
+}

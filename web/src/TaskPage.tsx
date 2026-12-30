@@ -70,8 +70,15 @@ export function TaskPage({
 
   const state = task.line;
   const status = taskStatus(task);
-  const active = state === "running" || state === "queued" || state === "waiting";
+  const active = state === "running" || state === "queued" || state === "waiting" || state === "paused";
   const from = task.from;
+  // Why it rests (docs/spec.md 4.13 "等回复与已暂停"): the answer it asked for, or it stopped short.
+  const rests =
+    state === "waiting" && task.waitingFor
+      ? t("line.waitingFor", { what: task.waitingFor })
+      : state === "paused"
+        ? t("line.pausedHint")
+        : null;
   return (
     <>
       <nav className="-mb-3 -ml-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -101,6 +108,7 @@ export function TaskPage({
             </span>
           ) : null}
         </div>
+        {rests ? <p className="selectable text-small wrap-anywhere text-ink2">{rests}</p> : null}
       </header>
 
       {task.source || task.brief ? (
@@ -183,7 +191,7 @@ function TaskActions({
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const state = task.line;
-  const stoppable = state === "running" || state === "queued" || state === "waiting";
+  const stoppable = state === "running" || state === "queued" || state === "waiting" || state === "paused";
   // A plain task the owner can close; finished or stopped work has nothing left to do.
   const closable = state === "error" || (!state && task.status !== "done" && task.status !== "closed");
   if (!stoppable && !closable) return null;
@@ -222,9 +230,25 @@ function TaskActions({
           </Button>
         </>
       ) : stoppable ? (
-        <Button small variant="danger" onClick={() => setAsking(true)}>
-          {t("taskPage.stop")}
-        </Button>
+        <>
+          {state === "paused" ? (
+            <Button
+              small
+              disabled={busy}
+              onClick={() =>
+                void run(
+                  () => api.continueTask(agentId, task.id),
+                  () => void onRefresh(),
+                )
+              }
+            >
+              {t("line.continue")}
+            </Button>
+          ) : null}
+          <Button small variant="danger" onClick={() => setAsking(true)}>
+            {t("taskPage.stop")}
+          </Button>
+        </>
       ) : (
         <>
           {state === "error" ? (

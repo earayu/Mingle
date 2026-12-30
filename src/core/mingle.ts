@@ -3566,6 +3566,27 @@ export class Mingle {
     return this.store.task(agent.id, task.id) as Task;
   }
 
+  /**
+   * The owner wakes work that rests unfinished (docs/spec.md 4.13 "等回复与已暂停"): its line stopped
+   * without finishing or saying what it waits for, or the owner will not wait for that any more.
+   */
+  continueTask(idOrSlug: string, taskId: string): Task {
+    const agent = this.agent(idOrSlug);
+    const task = this.store.task(agent.id, taskId);
+    if (!task) throw notFound("task", taskId);
+    if (task.lineState !== "idle" || task.status === "closed" || task.status === "done")
+      throw new MingleError("task_not_paused", "only unfinished work that is not running can be continued", 409);
+    if (task.status !== "in_progress") this.store.setTaskStatus(agent.id, task.id, "in_progress");
+    this.lines.wake(
+      task.id,
+      task.waitingFor
+        ? `[mingle] The owner asked you from the console to go on without waiting for: ${task.waitingFor}. Continue where you left off and finish the task.`
+        : "[mingle] The owner asked you from the console to continue. Continue where you left off and finish the task.",
+    );
+    this.log(`${agent.name}: owner continued task ${task.id}`);
+    return this.store.task(agent.id, task.id) as Task;
+  }
+
   /** The owner starts a task whose line stopped with an error again, from where it was. */
   retryTask(idOrSlug: string, taskId: string): Task {
     const agent = this.agent(idOrSlug);
@@ -3772,6 +3793,19 @@ export class Mingle {
     const task = this.store.task(agentId, taskId);
     if (!task) throw notFound("task", taskId);
     this.store.updateLine(task.id, { progress: firstLine(text) });
+    return this.store.task(agentId, task.id) as Task;
+  }
+
+  /**
+   * A line says what it waits for before it can go on (docs/spec.md 4.13 "等回复与已暂停"): it asked
+   * someone and ends its turn until they answer. Kept until it is handed its next input.
+   */
+  taskWait(agentId: string, taskId: string, text: string): Task {
+    const task = this.store.task(agentId, taskId);
+    if (!task) throw notFound("task", taskId);
+    if (task.status === "done" || task.status === "closed")
+      throw new MingleError("task_finished", `${task.id} is ${task.status}; it waits for nothing`, 409);
+    this.store.updateLine(task.id, { waitingFor: firstLine(text) });
     return this.store.task(agentId, task.id) as Task;
   }
 

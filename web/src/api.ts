@@ -245,7 +245,7 @@ export interface ChatUpload {
 }
 
 /** Where a piece of work an agent is doing on the side stands (docs/spec.md 4.13). */
-export type LineState = "running" | "queued" | "waiting" | "done" | "error" | "stopped";
+export type LineState = "running" | "queued" | "waiting" | "paused" | "done" | "error" | "stopped";
 
 /** One chat app account in the agent's address book. */
 export interface ContactAccount {
@@ -539,6 +539,8 @@ export interface Task {
   summary: string | null;
   /** How far the line is, in one line: the latest it said in its thread, or reported. */
   progress: string | null;
+  /** What its line waits for (someone's answer), while it is "waiting". */
+  waitingFor?: string | null;
   error: string | null;
   createdAt: number;
   updatedAt: number;
@@ -788,6 +790,8 @@ export const api = {
   /** Add something to a task's work; its line hears it without interrupting the agent. */
   tellTask: (id: string, taskId: string, text: string) =>
     call<Task>("POST", `/v1/admin/agents/${id}/tasks/${taskId}/tell`, { text }),
+  /** Wake work that stopped before finishing, or stop waiting for a reply. */
+  continueTask: (id: string, taskId: string) => call<Task>("POST", `/v1/admin/agents/${id}/tasks/${taskId}/continue`),
   /** Start work that stopped with an error again. */
   retryTask: (id: string, taskId: string) => call<Task>("POST", `/v1/admin/agents/${id}/tasks/${taskId}/retry`),
   /** Close an open task; the agent hears it with its next input. */

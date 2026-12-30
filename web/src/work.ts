@@ -19,6 +19,8 @@ export function taskStatus(task: Pick<Task, "status" | "line">): WorkStatus {
         return { dot: "working", labelKey: "line.now" };
       case "waiting":
         return { dot: "reconnecting", labelKey: "line.waiting" };
+      case "paused":
+        return { dot: "offline", labelKey: "line.paused" };
       case "done":
         return { dot: "connected", labelKey: "line.done" };
       case "error":

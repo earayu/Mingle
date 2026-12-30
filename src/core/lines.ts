@@ -77,6 +77,21 @@ export interface LineDeps {
  */
 export const SETTLE_MS = 15_000;
 
+/**
+ * How many times a line that ends its turn with its task still open, without `task done` or `task
+ * wait`, is told to carry on before it rests (docs/spec.md 4.13 "等回复与已暂停"). Models used to the
+ * main session's "say On it, then end your turn" do that here too, and nothing would wake the line
+ * again. Once per input it was handed; a second time only when the turn after the first nudge did
+ * real work (a tool call) and still stopped short. Never more, so a line that will not finish does
+ * not spend its owner's quota in a loop: it rests as paused, and the console offers to continue it.
+ */
+export const LINE_NUDGES = 2;
+
+/** What a line that stopped short is told (docs/spec.md 4.13). */
+export function lineNudge(taskId: string): string {
+  return `[mingle] Your turn ended, but task ${taskId} is still in progress and you did not run "task done" or "task wait". Saying "On it" and ending your turn stops this session: nobody wakes you again. Carry on with the work now, until you finish with "$MINGLE_CLI" task done ${taskId}. If you really cannot go on until someone answers a question you already asked in the chat, run "$MINGLE_CLI" task wait "<who you are waiting for, and for what>" and end your turn.`;
+}
+
 interface Line {
   readonly taskId: string;
   readonly agentId: string;
@@ -112,6 +127,10 @@ interface Line {
    * a fresh one that starts from the brief, instead of resuming a context with no room left.
    */
   full?: string | undefined;
+  /** Told to carry on since the last input it was handed (`LINE_NUDGES`). */
+  nudges: number;
+  /** The turn under way, or the one that just ended, finished a tool call. */
+  acted: boolean;
 }
 
 /** What a line's turn is doing this moment: thinking, or running a tool (named, not yet finished). */
@@ -166,6 +185,9 @@ export class Lines {
     const line = this.line(task);
     if (line.active && line.session) {
       if (messageId) line.steered.set(messageId, input);
+      // Someone answered or added something: what it waited for may be settled, and it gets nudges again.
+      line.nudges = 0;
+      if (task.waitingFor) this.deps.store.updateLine(task.id, { waitingFor: null });
       const session = line.session;
       // Refused (the turn just ended, say): it waits for the line's next turn instead.
       const later = () => {
@@ -282,6 +304,8 @@ export class Lines {
         active: false,
         generation: 0,
         turning: false,
+        nudges: 0,
+        acted: false,
       };
       this.lines.set(task.id, line);
     }
@@ -327,8 +351,9 @@ export class Lines {
       return;
     }
     line.active = true;
+    line.nudges = 0;
     const gen = ++line.generation;
-    store.updateLine(task.id, { lineState: "running", lineError: null });
+    store.updateLine(task.id, { lineState: "running", lineError: null, waitingFor: null });
     let session: HarnessSession;
     try {
       session = await this.open(line, agent, task, gen);
@@ -389,6 +414,7 @@ export class Lines {
       onTurnStarted: () => {
         if (gen !== line.generation) return;
         line.turning = true;
+        line.acted = false;
         this.unwatch(line);
       },
       onActivity: (kind: "thinking" | "tool", detail?: string) => {
@@ -399,6 +425,7 @@ export class Lines {
       onAction: (tool: string, input?: string) => {
         if (gen !== line.generation) return;
         line.live = undefined;
+        line.acted = true;
         const action = { at: Date.now(), tool, detail: actionDetail(input, (text) => redact(text, secrets)) };
         if (this.deps.onAction) this.deps.onAction(task.id, action);
         else this.deps.store.addTaskAction(task.id, action);
@@ -482,6 +509,8 @@ export class Lines {
       const input = line.pending.join("\n\n");
       line.pending = [];
       line.pendingIds.clear();
+      line.nudges = 0;
+      if (task.waitingFor) store.updateLine(task.id, { waitingFor: null });
       const gen = line.generation;
       const result = await line.session.deliver(input, randomUUID()).catch((error: Error) => ({
         outcome: "rejected" as const,
@@ -498,6 +527,27 @@ export class Lines {
     if (task.status === "in_progress" && (line.session?.background?.() ?? 0) > 0) {
       this.watch(line);
       return;
+    }
+    // Stopped short: its task is open, it did not say what it waits for, and nothing will wake it.
+    if (
+      outcome.kind === "completed" &&
+      !outcome.empty &&
+      task.status === "in_progress" &&
+      !task.waitingFor &&
+      line.session &&
+      !line.full &&
+      (line.nudges === 0 || (line.nudges < LINE_NUDGES && line.acted))
+    ) {
+      line.nudges += 1;
+      this.deps.log?.(`line ${task.id}: turn ended with the task open and no task wait; nudging (${line.nudges})`);
+      const gen = line.generation;
+      const result = await line.session.deliver(lineNudge(task.id), randomUUID()).catch((error: Error) => ({
+        outcome: "rejected" as const,
+        reason: error.message,
+      }));
+      if (result.outcome !== "rejected" || gen !== line.generation) return;
+      // Refused: no turn comes of it, so the line rests as after any turn.
+      this.deps.log?.(`line ${task.id}: nudge refused (${result.reason ?? "no reason"}); resting`);
     }
     await this.rest(line);
   }

@@ -531,6 +531,16 @@ async function agentCommand(group: string, action: string | undefined, args: str
       print(task, () => `${task.id}: ${task.progress ?? ""}`);
       return true;
     }
+    case "task wait": {
+      const text = need(
+        args.join(" ").trim(),
+        "text_required",
+        'usage: mingle task wait "Waiting for Sam to approve the permissions"',
+      );
+      const task = await call()<{ id: string; waitingFor: string | null }>("POST", "/v1/agent/tasks/wait", { text });
+      print(task, () => `${task.id} waits for: ${task.waitingFor ?? ""}. End your turn; their answer wakes you.`);
+      return true;
+    }
     case "task update": {
       const id = need(args[0], "task_id_required", "usage: mingle task update <task-id> --status done");
       const status = need(flags.status, "status_required", "pass --status todo|in_progress|done|closed");
@@ -660,13 +670,17 @@ async function agentCommand(group: string, action: string | undefined, args: str
           title: string;
           status: string;
           line: string | null;
+          waitingFor?: string | null;
           from: string | null;
           chat?: string | null;
         }[];
       }>("GET", `/v1/agent/whoami${flags.all ? "?all=1" : ""}`);
+      // Resting unfinished: waiting for the answer it asked for, or stopped short (docs/spec.md 4.13).
+      const rest = (t: (typeof me.doing)[number]) =>
+        t.status !== "in_progress" ? t.status : t.waitingFor ? `waiting (${t.waitingFor})` : "paused";
       const doing = me.doing.map(
         (t) =>
-          `  ${t.id}  ${t.line === "idle" ? t.status : t.line}  ${t.title}  (${t.from ? `from ${t.from}` : `for ${t.chat ?? "-"}`})`,
+          `  ${t.id}  ${t.line === "idle" ? rest(t) : t.line}  ${t.title}  (${t.from ? `from ${t.from}` : `for ${t.chat ?? "-"}`})`,
       );
       print(me, () =>
         [

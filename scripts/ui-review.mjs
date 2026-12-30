@@ -272,6 +272,35 @@ try {
     "UPDATE tasks SET line_error = ? WHERE id = 't8'",
     "The GitHub API rate limit was reached (403). It resets at 15:00; try again after that.",
   );
+  // Resting unfinished (docs/spec.md 4.13 "等回复与已暂停"): one waiting for the answer it asked
+  // for, with a long reason; one that stopped short after saying it was on it, which reads as paused.
+  line(
+    "t9",
+    "创建飞书 CRM 多维表格：客户、商机、跟进记录三张表和销售漏斗仪表盘",
+    "idle",
+    "in_progress",
+    "m01",
+    "c1",
+    900_000,
+  );
+  insert(
+    "UPDATE tasks SET waiting_for = ?, progress = ? WHERE id = 't9'",
+    "张云杨在飞书开放平台审批应用的 43 项权限（多维表格读写、通讯录只读、消息发送），审批后回复确认",
+    "已列出需要的权限并发给张云杨审批",
+  );
+  line(
+    "t10",
+    "Set up the CRM base with tables, views, a form and a dashboard",
+    "idle",
+    "in_progress",
+    "m03",
+    "c2",
+    1_200_000,
+  );
+  insert(
+    "UPDATE tasks SET progress = ? WHERE id = 't10'",
+    "Got it, permissions are confirmed. Checking what is in effect and creating the CRM base now, then the tables, views and dashboard.",
+  );
   // The steps each took (docs/spec.md 4.13 "任务详情"), with a long command and an unknown tool.
   const steps = (id, ago, list) =>
     insert(
@@ -643,6 +672,8 @@ try {
         ["task-running", `/a/${alex.slug}/task/t5`],
         ["task-done", `/a/${alex.slug}/task/t7`],
         ["task-error", `/a/${alex.slug}/task/t8`],
+        ["task-waiting", `/a/${alex.slug}/task/t9`],
+        ["task-paused", `/a/${alex.slug}/task/t10`],
         ["chat", `/a/${alex.slug}/chat`],
         ["chat-empty", `/a/${idleAgent.slug}/chat`],
         ["chat-paused", `/a/${pausedAgent.slug}/chat`],
@@ -728,6 +759,17 @@ try {
     "task-error": (dom, zh) => {
       assert.ok(dom.includes(zh ? "出错原因" : "What went wrong"), "failed task has no reason");
       assert.ok(new RegExp(`<button[^>]*>\\s*${zh ? "重试" : "Try again"}\\s*</button>`).test(dom), "no retry");
+    },
+    // Waiting for the answer it asked for: says what for (docs/spec.md 4.13 "等回复与已暂停").
+    "task-waiting": (dom, zh) => {
+      assert.ok(dom.includes(zh ? "等回复" : "Waiting for a reply"), "waiting task not labelled");
+      assert.ok(dom.includes(zh ? "等待：张云杨" : "Waiting for: 张云杨"), "waiting task does not say what for");
+    },
+    // Stopped short without asking anything: paused, with why, and can be continued.
+    "task-paused": (dom, zh) => {
+      assert.ok(dom.includes(zh ? "已暂停" : "Paused"), "paused task not labelled");
+      assert.ok(dom.includes(zh ? "没做完就停下了" : "Stopped before finishing"), "paused task does not say why");
+      assert.ok(new RegExp(`<button[^>]*>\\s*${zh ? "继续" : "Continue"}\\s*</button>`).test(dom), "no continue");
     },
     // Wilhelmina's turn failed: failure copy, never the replying spinner text.
     long: (dom, zh) => {
