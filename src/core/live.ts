@@ -233,6 +233,12 @@ function resetTime(lang: Lang, at: number, now: number): string {
   }).format(time);
 }
 
+/**
+ * Live replies remembered by their platform id after they close, so a reply to one that was settled
+ * with a short note (never stored as a message) still finds what it answered.
+ */
+const CARDS_KEPT = 500;
+
 /** A note sent as its own message at most this often per chat, so a burst of failures is one note. */
 const NOTE_EVERY_MS = 60_000;
 
@@ -274,6 +280,8 @@ interface Entry {
 
 export class LiveReplies {
   private readonly entries = new Map<string, Entry>();
+  /** Platform id of a live reply → the message it answers and whose agent it is, newest last. */
+  private readonly cards = new Map<string, { readonly messageId: string; readonly agentId: string }>();
   private readonly notedAt = new Map<string, number>();
   private readonly log: (line: string) => void;
   private readonly now: () => number;
@@ -330,6 +338,7 @@ export class LiveReplies {
         .then((live) => {
           // No live reply here (none could start, or the chat takes none): nothing to keep moving.
           if (!live) clearInterval(entry.tick);
+          else if (live.platformId) this.keepCard(live.platformId, input.messageId, input.agentId);
           return live;
         });
       // Keep the elapsed time moving even while nothing else happens.
@@ -425,6 +434,26 @@ export class LiveReplies {
     this.notedAt.set(key, this.now());
     const result = await entry.connection.send({ chat: entry.chat, text: note, replyTo: entry.platformMessageId });
     if (result.kind !== "sent") this.log(`failure note was not sent (${result.kind})`);
+  }
+
+  /**
+   * The message a live reply answers, by the reply's platform id: someone replied to the progress
+   * card rather than to anything Mingle stored. Kept after the reply closes, for the latest
+   * `CARDS_KEPT` of them; gone after a restart, when the platform's own reply chain is all there is.
+   */
+  answering(agentId: string, platformId: string): string | undefined {
+    const card = this.cards.get(platformId);
+    return card?.agentId === agentId ? card.messageId : undefined;
+  }
+
+  private keepCard(platformId: string, messageId: string, agentId: string): void {
+    this.cards.delete(platformId);
+    this.cards.set(platformId, { messageId, agentId });
+    while (this.cards.size > CARDS_KEPT) {
+      const oldest = this.cards.keys().next().value;
+      if (oldest === undefined) break;
+      this.cards.delete(oldest);
+    }
   }
 
   /** Open replies of an agent, e.g. to settle them all when its turn fails. */

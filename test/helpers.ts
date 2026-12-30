@@ -170,6 +170,7 @@ export class FakeChannel implements Channel {
               };
               this.lives.push(record);
               return {
+                platformId,
                 update: async (markdown: string) => {
                   record.updates.push(markdown);
                 },

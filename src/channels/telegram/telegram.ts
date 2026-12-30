@@ -346,6 +346,7 @@ export function telegramChannel(options: TelegramOptions = {}): Channel {
             });
           let last = plain(options.initial);
           return {
+            platformId: String(placeholder.message_id),
             update: async (markdown) => {
               const text = plain(markdown);
               if (text === last) return;
