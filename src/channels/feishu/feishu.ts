@@ -581,7 +581,7 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
           // The SDK's per-chat queue merges messages that arrive while one is being handled into one,
           // under the last one's ID: a file and the text after it became one message whose file
           // could not be downloaded. Off, every Feishu event is one message; the adapter keeps each
-          // chat's order itself (inChat) and the core does the batching.
+          // chat's (and each document's comments') order itself (inChat) and the core does the batching.
           safety: { batch: { text: { delayMs: 0 }, media: { delayMs: 0 } }, chatQueue: { enabled: false } },
           // The SDK's duplicate check falls back to one process-wide cache keyed by message ID. Two
           // bots in one group get the same message ID, so whichever finished first made the other
@@ -616,17 +616,20 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
           await readEarlier(instance, event.chatId, name);
         });
         // An @ in a document's comments, or a new reply in a thread the bot is part of (docs/spec.md 6.8).
-        instance.on("comment", async (event) => {
-          const inbound = await commentInbound({
-            event,
-            bot,
-            client: instance.rawClient,
-            shown,
-            name: userName,
-            meta: docMeta,
-          }).catch(() => undefined);
-          if (inbound) events.onMessage(inbound);
-        });
+        // With the SDK's queue off (above), one document's comments keep their order here.
+        instance.on("comment", (event) =>
+          inChat(`comment:${event.fileToken}`, async () => {
+            const inbound = await commentInbound({
+              event,
+              bot,
+              client: instance.rawClient,
+              shown,
+              name: userName,
+              meta: docMeta,
+            }).catch(() => undefined);
+            if (inbound) events.onMessage(inbound);
+          }),
+        );
         instance.on("reconnecting", () => events.onState({ kind: "reconnecting", attempt: 1 }));
         instance.on("reconnected", () => {
           // Whatever was said while the connection was down is read with each chat's next message.
