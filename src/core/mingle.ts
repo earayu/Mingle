@@ -2128,12 +2128,27 @@ export class Mingle {
     if (edit && !bot) return;
     // A reply in a thread to a message in the chat it hangs off (a Feishu thread under the group's
     // message, docs/spec.md 4.13): the message it quotes is in the parent chat.
-    const quoted = edit?.replyTo
+    const stored = (platformId: string) =>
+      this.store.messageByPlatformId(chat.id, platformId) ??
+      (parent ? this.store.messageByPlatformId(parent.id, platformId) : undefined);
+    // A reply to a live reply still showing progress (or closed with a short note) quotes nothing
+    // Mingle stored: it is about the message that reply answers (docs/spec.md 4.13).
+    const answered = (platformId: string) => {
+      const id =
+        this.replies.answering(connection.agentId, chat.platformId, platformId) ??
+        (parent ? this.replies.answering(connection.agentId, parent.platformId, platformId) : undefined);
+      return id ? this.store.message(id) : undefined;
+    };
+    const quotedStored = edit?.replyTo
       ? this.store.message(edit.replyTo)
       : inbound.replyTo
-        ? (this.store.messageByPlatformId(chat.id, inbound.replyTo) ??
-          (parent ? this.store.messageByPlatformId(parent.id, inbound.replyTo) : undefined))
+        ? stored(inbound.replyTo)
         : undefined;
+    const onLiveReply = !quotedStored && !edit && inbound.replyTo ? answered(inbound.replyTo) : undefined;
+    const quoted = quotedStored ?? onLiveReply;
+    // The start of the reply chain or thread it is in: finds the work when it replies to a later message there.
+    const threadRoot =
+      !edit && inbound.threadRootId ? (stored(inbound.threadRootId) ?? answered(inbound.threadRootId)) : undefined;
     const replyTo = quoted?.id ?? null;
     // A message from before the bot joined is the group's past: kept for reading, never answered.
     const botTurnLimit = (parent ?? chat).botTurnLimit;
@@ -2147,6 +2162,7 @@ export class Mingle {
           addressed:
             inbound.addressedToBot ||
             quoted?.direction === "out" ||
+            onLiveReply !== undefined ||
             (inbound.chat.followUp === true && this.store.lastSpokeAt(chat.id) !== undefined),
           mentioned: inbound.mentioned ?? (chat.kind !== "dm" && inbound.addressedToBot),
           botTurnLimit,
@@ -2288,7 +2304,7 @@ export class Mingle {
     // Auto-mention only human askers. Naming a bot in a live reply would hand the turn right back.
     const senderId = bot ? "" : inbound.sender.id;
     // A follow-up about work a line is doing goes straight to that line (docs/spec.md 4.13).
-    const line = this.lineFor(connection.agentId, chat, quoted);
+    const line = this.lineFor(connection.agentId, chat, quoted, threadRoot);
     if (line) {
       if (live) {
         this.replies.open({
@@ -3568,12 +3584,30 @@ export class Mingle {
 
   // ------------------------------------------------------------------- lines
 
-  /** The line a message about earlier work belongs to: by what it replies to, or the thread it is in. */
-  private lineFor(agentId: string, chat: Chat, quoted: Message | undefined) {
-    const task =
-      (quoted ? this.store.lineOfMessage(agentId, quoted.id) : undefined) ??
-      (chat.kind === "thread" ? this.store.lineOfChat(agentId, chat.id) : undefined);
-    return task && task.status !== "closed" && task.lineState !== "ended" ? task : undefined;
+  /**
+   * The line a message about earlier work belongs to: by what it replies to, the start of the reply
+   * chain or thread it is in (a Feishu direct chat's reply thread), or the thread chat it is in.
+   */
+  private lineFor(agentId: string, chat: Chat, quoted: Message | undefined, threadRoot?: Message) {
+    const open = (task: Task | undefined) =>
+      task && task.status !== "closed" && task.lineState !== "ended" ? task : undefined;
+    return (
+      open(this.lineOfReply(agentId, quoted)) ??
+      open(this.lineOfReply(agentId, threadRoot)) ??
+      open(chat.kind === "thread" ? this.store.lineOfChat(agentId, chat.id) : undefined)
+    );
+  }
+
+  /**
+   * The line a message is part of. The agent's own reply that belongs to no line (the acknowledgement
+   * of work it handed to a line, often the live reply itself) counts as part of the line of the
+   * message it answered.
+   */
+  private lineOfReply(agentId: string, message: Message | undefined): Task | undefined {
+    if (!message) return undefined;
+    const task = this.store.lineOfMessage(agentId, message.id);
+    if (task || message.direction !== "out" || !message.replyTo) return task;
+    return this.store.lineOfMessage(agentId, message.replyTo);
   }
 
   /**

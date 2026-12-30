@@ -240,6 +240,12 @@ export interface InboundMessage {
    * even when the bot never saw what it replies to (docs/spec.md 4.2 "替我处理").
    */
   readonly replyToSender?: string;
+  /**
+   * Platform id of the first message of the reply chain or thread this one is in, where the platform
+   * says so and it is not `replyTo` itself (Feishu's `root_id`, direct chats included). Lets a reply
+   * to a later message in that chain still find the work it is about (docs/spec.md 4.13).
+   */
+  readonly threadRootId?: string;
   /** True when the bot was @-mentioned, or the message replies to one the bot sent. */
   readonly addressedToBot: boolean;
   /**
@@ -367,6 +373,12 @@ export interface LiveReply {
    * the reply does not stay frozen on its last progress.
    */
   readonly until?: number;
+  /**
+   * Platform id of the message this reply shows in, where it is one people can reply to (a card or
+   * an edited message). A reply to it while it still shows progress, before Mingle has stored it as
+   * a message, reaches the work it shows (docs/spec.md 4.13). Absent where it is not a message.
+   */
+  readonly platformId?: string;
   /** Replace the progress content. Markdown. Best effort. */
   update(markdown: string): Promise<void>;
   /** Replace the content with the final answer and close the reply. `mentions` as in `OutboundMessage`. */

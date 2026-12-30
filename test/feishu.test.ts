@@ -344,6 +344,23 @@ describe("feishu toInbound", () => {
     expect(groupThread("doc:docx:tok:c1")).toBeUndefined();
   });
 
+  it("passes the root of a reply thread on, direct chats included", () => {
+    // A third reply in a direct chat's thread: it replies to the one before it, the root names the work.
+    const inbound = toInbound(
+      message({ chatType: "p2p", messageId: "om_3", replyToMessageId: "om_2", rootId: "om_1", threadId: "omt_1" }),
+      bot,
+      undefined,
+    );
+    expect(inbound).toMatchObject({ chat: { platformId: "oc_1", kind: "dm" }, replyTo: "om_2", threadRootId: "om_1" });
+    // The first reply already quotes the root: nothing more to say.
+    const first = toInbound(
+      message({ chatType: "p2p", messageId: "om_2", replyToMessageId: "om_1", rootId: "om_1" }),
+      bot,
+      undefined,
+    );
+    expect(first?.threadRootId).toBeUndefined();
+  });
+
   it("treats direct messages as addressed and ignores the bot's own messages", () => {
     expect(toInbound(message({ chatType: "p2p", mentionedBot: false }), bot, undefined)?.addressedToBot).toBe(true);
     expect(toInbound(message({ mentionedBot: false }), bot, undefined)?.addressedToBot).toBe(false);

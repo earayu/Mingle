@@ -931,4 +931,123 @@ describe("lines", () => {
       `${follow.platformId}:done`,
     ]);
   });
+
+  it("hands a reply to a progress card, or to the agent's acknowledgement, to the line it is about (MING-301)", async () => {
+    const front: string[] = [];
+    const line: string[] = [];
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    let task = "";
+    current = await rig(
+      async (t) => {
+        if (isLine(t)) {
+          line.push(t.input);
+          if (t.input.includes("[task=")) {
+            task = taskOf(t.input);
+            await runCli(env(t), ["message", "reply", fromOf(t.input)], "Need credentials.");
+          } else if (t.input.includes("use this token")) {
+            // Waits on something outside, its progress card still open.
+            await gate;
+            await runCli(env(t), ["message", "reply", messageIds(t.input)[0] as string], "Pushed.");
+          } else await runCli(env(t), ["message", "reply", messageIds(t.input)[0] as string], "Noted.");
+          return;
+        }
+        front.push(t.input);
+        for (const id of messageIds(t.input)) {
+          await runCli(env(t), ["task", "run", "Push image", "--from", id], "Build and push.");
+          await runCli(env(t), ["message", "reply", id], "Started.");
+        }
+      },
+      { live: true },
+    );
+    const { mingle, channel, agentId } = current;
+    const dm = { platformId: "dm-u1", kind: "dm" as const, name: "Zhang San" };
+
+    channel.receive({ chat: dm, text: "Push image" });
+    const askId = await until(
+      () =>
+        task &&
+        (channel.sent.find((m) => m.text === "Need credentials.")?.platformId ??
+          channel.lives.find((l) => l.final === "Need credentials.")?.platformId),
+    );
+    await until(() => mingle.store.taskById(task)?.lineState === "idle" && !mingle.runtime(agentId)?.busy);
+    const fronted = front.length;
+
+    // A follow-up goes to the line, which shows its progress in a card of its own while it waits.
+    const follow = channel.receive({ chat: dm, text: "use this token", replyTo: askId });
+    const card = await until(() => channel.lives.find((l) => l.replyTo === follow.platformId));
+    await until(() => line.some((i) => i.includes("use this token")));
+
+    // A reply to that card while it still shows progress: Mingle never stored it, yet it reaches the line.
+    const objection = channel.receive({
+      chat: dm,
+      text: "I object, are you still on the permissions?",
+      replyTo: card.platformId,
+    });
+    const chat = mingle.store.agentChats(agentId).find((c) => c.platformId === dm.platformId);
+    const stored = await until(() => chat && mingle.store.messageByPlatformId(chat.id, objection.platformId));
+    await until(() => mingle.store.message(stored.id)?.lineTaskId === task);
+    release();
+    await until(() => card.final === "Pushed.");
+    await until(() => line.some((i) => i.includes("I object")));
+
+    // The main session's acknowledgement (in the card or as a message of its own) belongs to no line:
+    // a reply to it, once the line is done waiting, wakes that line again rather than the main session.
+    const started = await until(
+      () =>
+        channel.lives.find((l) => l.final === "Started.")?.platformId ??
+        channel.sent.find((m) => m.text === "Started.")?.platformId,
+    );
+    await until(() => mingle.store.taskById(task)?.lineState === "idle");
+    channel.receive({ chat: dm, text: "and tag it latest", replyTo: started });
+    await until(() => line.some((i) => i.includes("and tag it latest")));
+    expect(front.slice(fronted).join("\n")).not.toMatch(/I object|and tag it latest/);
+  });
+
+  it("hands a reply deeper in a direct chat's reply thread to the line its root started (MING-301)", async () => {
+    const front: string[] = [];
+    const line: string[] = [];
+    let task = "";
+    current = await rig(async (t) => {
+      if (isLine(t)) {
+        line.push(t.input);
+        if (t.input.includes("[task=")) {
+          task = taskOf(t.input);
+          await runCli(env(t), ["task", "done", task], "Done.");
+        } else await runCli(env(t), ["message", "reply", messageIds(t.input)[0] as string], "Got it.");
+        return;
+      }
+      front.push(t.input);
+      for (const id of messageIds(t.input)) {
+        if (t.input.includes("Push image")) {
+          await runCli(env(t), ["task", "run", "Push image", "--from", id], "Build and push.");
+        }
+        await runCli(env(t), ["message", "reply", id], "OK.");
+      }
+    });
+    const { mingle, channel, agentId } = current;
+    const dm = { platformId: "dm-u1", kind: "dm" as const, name: "Zhang San" };
+
+    const root = channel.receive({ chat: dm, text: "Push image" });
+    await until(() => task && mingle.store.task(agentId, task)?.status === "done" && !mingle.runtime(agentId)?.busy);
+    // Something unrelated in the same chat, answered by the main session.
+    const aside = channel.receive({ chat: dm, text: "what's the weather?" });
+    await until(() => front.some((i) => i.includes("weather")) && !mingle.runtime(agentId)?.busy);
+
+    // In the root's thread, replying to a message that is not the line's own (Feishu's parent_id),
+    // and to one Mingle never saw: the thread's root still names the work.
+    channel.receive({
+      chat: dm,
+      text: "the push failed again",
+      replyTo: aside.platformId,
+      threadRootId: root.platformId,
+    });
+    await until(() => line.some((i) => i.includes("the push failed again")));
+    channel.receive({ chat: dm, text: "still failing", replyTo: "unknown-1", threadRootId: root.platformId });
+    await until(() => line.some((i) => i.includes("still failing")));
+    expect(mingle.store.task(agentId, task)?.status).toBe("in_progress");
+    expect(front.join("\n")).not.toMatch(/push failed again|still failing/);
+  });
 });

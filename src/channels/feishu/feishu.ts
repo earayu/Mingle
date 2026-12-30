@@ -819,6 +819,7 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
           remember(card.messageId);
           const mention = options.mention ? `<at id=${options.mention}></at> ` : "";
           return {
+            platformId: card.messageId,
             update: async (markdown) => {
               await card.push(markdown).catch(() => {});
             },
@@ -1316,6 +1317,11 @@ export function toInbound(
     text,
     attachments,
     ...(message.replyToMessageId ? { replyTo: message.replyToMessageId } : {}),
+    // Direct chats have reply threads too ("💬 N replies"): the root names the work a later reply in
+    // one is about, even when it replies to the message before it.
+    ...(message.rootId && message.rootId !== message.messageId && message.rootId !== message.replyToMessageId
+      ? { threadRootId: message.rootId }
+      : {}),
     addressedToBot: dm || message.mentionedBot,
     mentioned: message.mentionedBot,
     ...(others.length ? { mentions: others } : {}),
