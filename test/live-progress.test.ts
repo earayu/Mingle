@@ -61,6 +61,10 @@ describe("what a step shows", () => {
     expect(stepTarget("command", cmd("gh pr view 258"), true)).toBe("gh pr view 258");
     // Codex sends the command as words.
     expect(stepTarget("command", toolSubject(JSON.stringify({ cmd: ["git", "status"] })), false)).toBe("git");
+    // ...also wrapped in a shell, as an argument list: the wrapper is not the program.
+    const words = toolSubject(JSON.stringify({ command: ["bash", "-lc", "cd /Users/yu/x && git status"] }));
+    expect(stepTarget("command", words, true)).toBe("git status");
+    expect(stepTarget("command", words, false)).toBe("git");
     // Long commands are cut, on one line.
     const long = stepTarget("command", cmd(`echo ${"word ".repeat(30)}`), true) ?? "";
     expect([...long].length).toBeLessThanOrEqual(40);

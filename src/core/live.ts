@@ -377,7 +377,10 @@ const SETUP = /^(cd|pushd|popd|export|set|source|\.|unset|true|:)$/;
 function commandWords(command: string): string[] {
   let text = command.trim();
   for (let i = 0; i < 3; i++) {
-    const wrapped = text.match(/^(?:\S*[\\/])?(\S+)\s+(?:-\w+\s+)*-\w*c\s+(['"])([\s\S]*)\2\s*$/);
+    // Quoted (`bash -lc 'git status'`), or unquoted as an argument list joins it (`["bash", "-lc", "git status"]`).
+    const wrapped =
+      text.match(/^(?:\S*[\\/])?(\S+)\s+(?:-\w+\s+)*-\w*c\s+(['"])([\s\S]*)\2\s*$/) ??
+      text.match(/^(?:\S*[\\/])?(\S+)\s+(?:-\w+\s+)*-\w*c\s+()([\s\S]+)$/);
     if (!wrapped || !SHELL_WRAPPERS.has((wrapped[1] ?? "").toLowerCase())) break;
     text = wrapped[3] ?? "";
   }
