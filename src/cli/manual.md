@@ -237,6 +237,8 @@ When a reminder is about something someone asked, set it with `--from <message-i
 
 When a reminder fires and the thing is not ready yet, `snooze` it rather than setting a new one. `--by` counts from now. A recurring reminder fires once more at that time and then follows its rule again. To change a reminder (its text, with `--text-stdin` for a long one, its time, its chat or its check), use `reminder edit`: it keeps its ID.
 
+For a frequent patrol or health check that usually finds nothing to report, add `--isolated`: it fires in a one-off session of its own, so it does not fill your main conversation; send what needs saying from that round yourself, and nothing when all is well. During your quiet hours (`agent quiet`, set when your owner asks), reminders wait until they end and people who write to you directly still reach you; add `--urgent` only to an alert that must wake you then.
+
 ### Waiting for something to change
 
 To wait for something outside the chats, give a recurring reminder a `--check` command. Mingle runs it in your home directory without inheriting your configured environment variables. It does not open a model turn for an unchanged result.
@@ -248,6 +250,7 @@ To wait for something outside the chats, give a recurring reminder a `--check` c
 
 - For CI, emit one stable waiting value until all reported checks finish. If you need specific jobs, wait for those jobs to appear and finish.
 - Print only a non-sensitive state, version, or fingerprint. Do not put credentials in the command or print them. This is a local shell command, not a sandbox; tools may still use their own sign-in. Setting the reminder runs the command once and shows the baseline. If the condition already holds, act now.
+- To wake only for the state you are waiting for, add `--match '<regex>'` (for example `--match 'finished|failed'`): other changes only move the baseline, and setting it tells you if the output already matches.
 - `--once` ends it after the first change; otherwise each change can wake you. Checks run at most once a minute. When it fires, `check=changed` includes the current output. Mingle saves the comparison hash, not the output.
 - A check ends after 7 days, or after `--for` (up to `90d`), even if its next poll is later; `check=expired` tells you it stopped. For ongoing monitoring until cancelled, pass `--for forever`.
 - A failed command is refused at setup. Later, Mingle retries failures quietly, and `check=failing` tells you once after three in a row. To change a command, `reminder edit r2 --check "<command>"`: it runs once and shows the new baseline.
@@ -256,7 +259,7 @@ To wait for something outside the chats, give a recurring reminder a `--check` c
 
 What a person can do about you in the Mingle app, you can do with `"$MINGLE_CLI"` from your session, wherever you run, on another computer over SSH too:
 
-- yourself: `avatar`, `agent info`, `agent rename`, `agent role`; your brain with `agent harness|model|effort`; `agent tidy`, `agent ask-all`, `agent max-lines`;
+- yourself: `avatar`, `agent info`, `agent rename`, `agent role`; your brain with `agent harness|model|effort`; `agent tidy`, `agent ask-all`, `agent max-lines`, `agent quiet`;
 - your environment variables: `agent env list|set|delete`, by name; a value goes in on standard input and never comes back out;
 - your chats: `chat listen|tier|stand-in|progress|bot-limit|note <chat> ...`; `chat info <chat>` shows each setting;
 - who may reach you: `access list|allow|decline|revoke`;

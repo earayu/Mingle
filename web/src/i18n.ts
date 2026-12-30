@@ -69,6 +69,7 @@ const en = {
   "error.task_no_line": "This task is a note: nothing works on it to tell.",
   "error.text_too_long": "That is too long. Keep it under 4000 characters.",
   "error.max_lines_invalid": "Use a whole number from 1 to 128.",
+  "error.quiet_invalid": "Choose a start and an end time that differ.",
   "error.ssh_install_failed":
     "Remote installation failed. Check the host’s write permissions and free disk space, then retry or use manual installation.",
   "error.ssh_install_download":
@@ -215,6 +216,11 @@ const en = {
   "agent.linesTitle": "Things at the same time",
   "agent.linesBody":
     "How many long jobs {name} works on at once, beside talking to people. More wait their turn. Each one uses the brain's quota. Default 32, range 1–128.",
+  "agent.quietTitle": "Quiet hours",
+  "agent.quietBody":
+    "Reminders and what {name} only overhears in groups wait until quiet hours end. Direct messages, @mentions, replies and urgent reminders still reach it at once.",
+  "agent.quietFrom": "From",
+  "agent.quietTo": "to",
   "agent.tidyTitle": "Tidy memory daily",
   "agent.tidyBody":
     "Once a day, after people have talked to it and it has sat idle a while, {name} reviews recent conversations and updates its memory, dropping what is out of date. It sends nothing to chats; each tidy-up uses one harness turn.",
@@ -1148,6 +1154,7 @@ const zh: Record<MessageKey, string> = {
   "error.task_no_line": "这是一条待办记录，没有正在执行的任务可以补充。",
   "error.text_too_long": "内容太长，请控制在 4000 字以内。",
   "error.max_lines_invalid": "请填 1 到 128 之间的整数。",
+  "error.quiet_invalid": "开始和结束时间不能相同。",
   "error.ssh_install_failed": "远端安装失败。请检查主机的目录写入权限和剩余磁盘空间，然后重试或使用手动安装。",
   "error.ssh_install_download": "远端主机无法下载 Node.js。请检查它能否访问 nodejs.org，然后重试。",
   "error.ssh_install_checksum": "Node.js 下载文件校验失败，请重试安装。",
@@ -1282,6 +1289,11 @@ const zh: Record<MessageKey, string> = {
   "agent.linesTitle": "同时做几件事",
   "agent.linesBody":
     "{name}在和人说话之外，最多同时做几件要花时间的事，多的排队。每件都用大脑的额度。默认 32，可设 1–128。",
+  "agent.quietTitle": "免打扰时段",
+  "agent.quietBody":
+    "这段时间里，提醒和 {name} 在群里旁听到的内容会等到结束再交给它。私聊、@ 它、回复它和紧急提醒仍会立即送达。",
+  "agent.quietFrom": "从",
+  "agent.quietTo": "到",
   "agent.tidyTitle": "每天整理记忆",
   "agent.tidyBody":
     "有人找过它、空闲一段时间后，{name} 每天回顾一次最近的对话，更新记忆：留下要紧的，删掉过时的。不会在聊天里说话。每次整理用掉一轮 harness 额度。",

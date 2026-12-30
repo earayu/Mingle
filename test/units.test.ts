@@ -198,6 +198,8 @@ describe("formatReminder", () => {
     lastFiredAt: null,
     createdAt: 0,
     check: null,
+    isolated: false,
+    urgent: false,
   };
 
   it("quotes the source message line by line under the reminder", () => {

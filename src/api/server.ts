@@ -8,7 +8,7 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { type Context, Hono } from "hono";
 import QRCode from "qrcode";
 import type { CredentialField, OnboardingMethod, PermissionId, Platform, Trust } from "../channels/channel.ts";
-import { CHECK_MIN_INTERVAL_MS, checkCommand, checkUntil } from "../core/check.ts";
+import { CHECK_MIN_INTERVAL_MS, checkCommand, checkMatch, checkUntil } from "../core/check.ts";
 import { sendTarget } from "../core/direct.ts";
 import { contactAlias, MingleError, notFound } from "../core/errors.ts";
 import { excerpt, renderMessage } from "../core/format.ts";
@@ -16,6 +16,7 @@ import { readRole } from "../core/home.ts";
 import { renderManual } from "../core/manual.ts";
 import { AVATAR_MAX_BYTES, type Mingle, mimeOf, type ProxyPatch, UPLOAD_MAX_BYTES } from "../core/mingle.ts";
 import * as people from "../core/people.ts";
+import { parseQuiet } from "../core/quiet.ts";
 import { nextFire, parseDuration } from "../core/schedule.ts";
 import type { HarnessInfo } from "../harness/harness.ts";
 import { readSshConfig } from "../platform/ssh-config.ts";
@@ -63,7 +64,7 @@ const SELF_ROUTES: readonly (readonly [string, RegExp])[] = [
   ["PATCH", /^$/],
   ["PUT", /^\/avatar$/],
   ["DELETE", /^\/avatar$/],
-  ["PUT", /^\/(role|tidy|ask-all|max-lines)$/],
+  ["PUT", /^\/(role|tidy|ask-all|max-lines|quiet)$/],
   ["GET", /^\/(groups|access|needs)$/],
   ["GET", /^\/chats\/[^/]+$/],
   ["PUT", /^\/chats\/[^/]+\/(listen|stand-in|group-progress|hearing|bot-turn-limit|note)$/],
@@ -80,7 +81,17 @@ const SELF_ROUTES: readonly (readonly [string, RegExp])[] = [
 ];
 
 /** What an agent may change about itself in one `PATCH /v1/agent/me`. */
-const SELF_PATCH_KEYS = new Set(["name", "role", "harness", "model", "effort", "tidy", "askAll", "maxLines"]);
+const SELF_PATCH_KEYS = new Set([
+  "name",
+  "role",
+  "harness",
+  "model",
+  "effort",
+  "tidy",
+  "askAll",
+  "maxLines",
+  "quietHours",
+]);
 
 /**
  * The owner's routes that are not one agent's, which an agent may use from its session
@@ -218,6 +229,7 @@ export function createApi(mingle: Mingle): Hono<Env> {
       name: agent.name,
       harness: agent.harness,
       home: mingle.homeDir(agent),
+      quietHours: agent.quietHours,
       connections,
       ...(line ? { line } : {}),
       doing,
@@ -645,6 +657,10 @@ export function createApi(mingle: Mingle): Hono<Env> {
     check?: string;
     once?: boolean;
     for?: string;
+    /** Fire only when the changed output matches this regular expression; null or "" clears it. */
+    match?: string | null;
+    isolated?: boolean;
+    urgent?: boolean;
   };
 
   /**
@@ -679,6 +695,25 @@ export function createApi(mingle: Mingle): Hono<Env> {
       throw new MingleError("check_required", "--for goes with --check: it says how long to keep checking");
     if (body.once && command === undefined)
       throw new MingleError("check_required", "--once goes with --check: it ends the reminder after the first change");
+    // `--match` changes what counts as news; an edit that leaves it out keeps the old one.
+    const clearMatch = body.match === null || body.match === "";
+    if (body.match !== undefined && !clearMatch && command === undefined)
+      throw new MingleError(
+        "check_required",
+        "--match goes with --check: it says which output of the command is worth waking you for",
+      );
+    const match = clearMatch
+      ? null
+      : body.match !== undefined
+        ? checkMatch(body.match)
+        : body.check !== undefined && !before?.check
+          ? null
+          : (before?.check?.match ?? null);
+    for (const key of ["isolated", "urgent"] as const)
+      if (body[key] !== undefined && typeof body[key] !== "boolean")
+        throw new MingleError(`${key}_invalid`, `give ${key} as true or false`);
+    const isolated = body.isolated ?? before?.isolated ?? false;
+    const urgent = body.urgent ?? before?.urgent ?? false;
     const now = Date.now();
     const timed = body.every !== undefined || body.in !== undefined || body.at !== undefined;
     let rule = "once";
@@ -703,31 +738,61 @@ export function createApi(mingle: Mingle): Hono<Env> {
       throw new MingleError("check_needs_every", "a check runs on a schedule: pass --every 5m with --check");
     if (command !== undefined && rule.startsWith("every:") && nextFire(rule, now) - now < CHECK_MIN_INTERVAL_MS)
       throw new MingleError("check_too_often", "check at most once a minute: --every 1m or longer");
-    let check: { command: string; once: boolean; hash: string | null; until: number | null } | null = null;
+    let check: {
+      command: string;
+      once: boolean;
+      match: string | null;
+      hash: string | null;
+      until: number | null;
+    } | null = null;
     // The first run's output goes back in this response only; only its hash is kept.
     let checkOutput: string | null = null;
+    // Whether that output already matches `--match`: the agent may want to act on it now.
+    let checkMatched: boolean | null = null;
     if (body.check !== undefined || (command !== undefined && !before?.check)) {
       // A new check runs once now: a broken command fails here, and the agent sees where things stand.
       const fresh = checkCommand(command as string);
       const until = checkUntil(body.for, now);
-      const result = await mingle.probeCheck(agent.id, fresh);
+      const result = await mingle.probeCheck(agent.id, fresh, match);
       if (!result.ok)
         throw new MingleError(
           "check_failed",
           `the check ${result.error}. Fix the command and set the reminder again; it must exit 0`,
         );
-      check = { command: fresh, once: body.once === true, hash: result.hash, until };
+      check = { command: fresh, once: body.once === true, match, hash: result.hash, until };
       checkOutput = result.output;
+      checkMatched = match ? result.matched === true : null;
     } else if (before?.check) {
+      let hash = before.check.hash;
+      // A new `--match` on a running check: run it once now, as `set` does, so the agent hears if the
+      // output already matches; that output becomes the baseline, so it is not told about it twice.
+      if (match !== null && match !== before.check.match) {
+        const result = await mingle.probeCheck(agent.id, before.check.command, match);
+        if (!result.ok)
+          throw new MingleError(
+            "check_failed",
+            `the check ${result.error}. Fix the command and edit the reminder again; it must exit 0`,
+          );
+        hash = result.hash;
+        checkOutput = result.output;
+        checkMatched = result.matched === true;
+      }
       check = {
         command: before.check.command,
         once: body.once ?? before.check.once,
-        hash: before.check.hash,
+        match,
+        hash,
         until: body.for !== undefined ? checkUntil(body.for, now) : before.check.until,
       };
     }
-    return { text, rule, next, chatId, sourceMessageId, check, checkOutput };
+    return { text, rule, next, chatId, sourceMessageId, check, checkOutput, checkMatched, isolated, urgent };
   };
+
+  /** What the first run of a new check said, sent back this once: its output, and whether it already matches. */
+  const checkReport = (plan: { checkOutput: string | null; checkMatched: boolean | null }) => ({
+    checkOutput: plan.checkOutput,
+    ...(plan.checkMatched !== null ? { checkMatched: plan.checkMatched } : {}),
+  });
 
   app.post("/v1/agent/reminders", async (c) => {
     const agent = c.get("agent");
@@ -741,8 +806,10 @@ export function createApi(mingle: Mingle): Hono<Env> {
       chatId: plan.chatId,
       sourceMessageId: plan.sourceMessageId,
       nextFireAt: plan.next,
+      isolated: plan.isolated,
+      urgent: plan.urgent,
     });
-    return c.json(plan.check ? { ...reminder, checkOutput: plan.checkOutput } : reminder);
+    return c.json(plan.check ? { ...reminder, ...checkReport(plan) } : reminder);
   });
 
   /** Change a reminder in place, keeping its ID (`reminder edit`): what is left out stays as it was. */
@@ -761,9 +828,11 @@ export function createApi(mingle: Mingle): Hono<Env> {
       sourceMessageId: plan.sourceMessageId,
       nextFireAt: plan.next,
       check: plan.check,
+      isolated: plan.isolated,
+      urgent: plan.urgent,
     });
     if (!reminder) throw notFound("reminder", before.id);
-    return c.json(plan.checkOutput !== null ? { ...reminder, checkOutput: plan.checkOutput } : reminder);
+    return c.json(plan.checkOutput !== null ? { ...reminder, ...checkReport(plan) } : reminder);
   });
 
   // "Not yet, look again in 2h": the next fire moves to `by` from now; a recurring reminder then keeps its rule.
@@ -1661,6 +1730,13 @@ export function createApi(mingle: Mingle): Hono<Env> {
     return c.json(agentView(mingle.agent(c.req.param("id"))));
   });
 
+  /** Its quiet hours (docs/spec.md 4.6), `{ window: "00:30-08:30" }` or `{ window: null }` for off. */
+  app.put("/v1/admin/agents/:id/quiet", async (c) => {
+    const { window } = objectBody(await c.req.json<unknown>());
+    mingle.setQuietHours(c.req.param("id"), parseQuiet(window ?? null));
+    return c.json(agentView(mingle.agent(c.req.param("id"))));
+  });
+
   /** How many lines it runs at the same time (docs/spec.md 4.13). */
   app.put("/v1/admin/agents/:id/max-lines", async (c) => {
     const { max } = objectBody(await c.req.json<unknown>());
@@ -1985,15 +2061,17 @@ export function createApi(mingle: Mingle): Hono<Env> {
   app.get("/v1/admin/agents/:id", (c) => c.json(agentView(mingle.agent(c.req.param("id")))));
 
   app.patch("/v1/admin/agents/:id", async (c) => {
-    const { role, tidy, askAll, maxLines, ...body } = await c.req.json<
+    const { role, tidy, askAll, maxLines, quietHours, ...body } = await c.req.json<
       Partial<Pick<Agent, "name" | "harness" | "model" | "effort">> & {
         role?: unknown;
         tidy?: unknown;
         askAll?: unknown;
         maxLines?: unknown;
+        quietHours?: unknown;
       }
     >();
     const id = c.req.param("id");
+    const quiet = quietHours === undefined ? undefined : parseQuiet(quietHours);
     // Checked before anything changes, so a bad value leaves the rest as it was.
     if (role !== undefined && typeof role !== "string") throw new MingleError("role_invalid", "give the role as text");
     for (const [key, on] of [
@@ -2015,6 +2093,7 @@ export function createApi(mingle: Mingle): Hono<Env> {
       }
     }
     if (maxLines !== undefined) mingle.setMaxLines(id, maxLines);
+    if (quiet !== undefined) mingle.setQuietHours(id, quiet);
     if (typeof tidy === "boolean") mingle.setTidy(id, tidy);
     if (typeof askAll === "boolean") mingle.setAskAll(id, askAll);
     if (typeof role === "string") await mingle.setRole(id, role);

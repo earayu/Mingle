@@ -45,6 +45,8 @@ export interface Agent {
   tidy: boolean;
   /** How many lines it may run at the same time; more wait their turn (docs/spec.md 4.13). */
   maxLines: number;
+  /** Quiet hours, `HH:MM-HH:MM` in local time, or null (docs/spec.md 4.6 "免打扰时段"). */
+  quietHours: string | null;
   /** Up to when the owner has seen the private chat in the console (docs/spec.md 6.9). */
   chatSeenAt: number;
   createdAt: number;
@@ -284,6 +286,19 @@ export interface Reminder {
   createdAt: number;
   /** A shell command Mingle runs on the rule; the reminder fires only when its output changes. */
   check: ReminderCheck | null;
+  /** Fires in a one-off session of its own, never in the main conversation (docs/spec.md 4.6). */
+  isolated: boolean;
+  /** Fires on time even during the agent's quiet hours. */
+  urgent: boolean;
+}
+
+/** A check as a new or changed reminder gets it, with the hash of its first run as the baseline. */
+export interface NewCheck {
+  command: string;
+  once: boolean;
+  match: string | null;
+  hash: string;
+  until: number | null;
 }
 
 /** The check of a reminder that fires on change (docs/spec.md 4.6). */
@@ -291,6 +306,8 @@ export interface ReminderCheck {
   command: string;
   /** Ends after the first change. */
   once: boolean;
+  /** A regular expression the changed output must match to fire (`--match`); null fires on any change. */
+  match: string | null;
   /** SHA-256 of the trimmed output it compares against; the output itself is never stored. */
   hash: string | null;
   /** Failed runs in a row; 0 after a run that worked. */
@@ -486,6 +503,10 @@ export class Store {
     }
     if (!sets.length) return;
     this.db.prepare(`UPDATE agents SET ${sets.join(", ")}, updated_at = ? WHERE id = ?`).run(...values, this.now(), id);
+  }
+
+  setQuietHours(id: string, window: string | null): void {
+    this.db.prepare("UPDATE agents SET quiet_hours = ?, updated_at = ? WHERE id = ?").run(window, this.now(), id);
   }
 
   setMaxLines(id: string, max: number): void {
@@ -2074,10 +2095,12 @@ export class Store {
   // --------------------------------------------------------------- reminders
 
   createReminder(
-    input: Omit<Reminder, "id" | "createdAt" | "lastFiredAt" | "sourceMessageId" | "check"> & {
+    input: Omit<Reminder, "id" | "createdAt" | "lastFiredAt" | "sourceMessageId" | "check" | "isolated" | "urgent"> & {
       sourceMessageId?: string | null;
       /** A reminder that fires on change, with the hash of its first run as the baseline. */
-      check?: { command: string; once: boolean; hash: string; until: number | null } | null;
+      check?: NewCheck | null;
+      isolated?: boolean;
+      urgent?: boolean;
     },
   ): Reminder {
     const id = this.mint("reminders", "r", 3);
@@ -2085,8 +2108,8 @@ export class Store {
     this.db
       .prepare(
         `INSERT INTO reminders (id, agent_id, body, rule, timezone, chat_id, source_message_id, next_fire_at, created_at,
-           check_command, check_once, check_hash, last_checked_at, check_until)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           check_command, check_once, check_hash, last_checked_at, check_until, check_match, isolated, urgent)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -2103,6 +2126,9 @@ export class Store {
         check?.hash ?? null,
         check ? this.now() : null,
         check?.until ?? null,
+        check?.match ?? null,
+        input.isolated ? 1 : 0,
+        input.urgent ? 1 : 0,
       );
     return this.reminder(input.agentId, id) as Reminder;
   }
@@ -2150,7 +2176,24 @@ export class Store {
    * A check ran and worked. When its output changed, the new hash becomes the baseline and the
    * reminder fired at `at`; a `once` check then ends. The output itself is never stored.
    */
-  recordCheck(id: string, at: number, result: { hash: string; fired: boolean; ended: boolean }): void {
+  recordCheck(
+    id: string,
+    at: number,
+    result: {
+      hash: string;
+      fired: boolean;
+      ended: boolean /** Not fired, but the output it saw becomes the baseline (`--match`). */;
+      moved?: boolean;
+    },
+  ): void {
+    if (!result.fired && result.moved) {
+      this.db
+        .prepare(
+          "UPDATE reminders SET check_hash = ?, check_failures = 0, check_error = NULL, last_checked_at = ? WHERE id = ?",
+        )
+        .run(result.hash, at, id);
+      return;
+    }
     if (result.fired) {
       this.db
         .prepare(
@@ -2198,7 +2241,9 @@ export class Store {
       chatId: string | null;
       sourceMessageId: string | null;
       nextFireAt: number;
-      check: { command: string; once: boolean; hash: string | null; until: number | null } | null;
+      check: (Omit<NewCheck, "hash"> & { hash: string | null }) | null;
+      isolated: boolean;
+      urgent: boolean;
     },
   ): Reminder | undefined {
     const before = this.reminder(agentId, id);
@@ -2208,7 +2253,7 @@ export class Store {
     this.db
       .prepare(
         `UPDATE reminders SET body = ?, rule = ?, chat_id = ?, source_message_id = ?, next_fire_at = ?,
-           check_command = ?, check_once = ?, check_hash = ?, check_until = ?,
+           check_command = ?, check_once = ?, check_hash = ?, check_until = ?, check_match = ?, isolated = ?, urgent = ?,
            check_failures = CASE WHEN ? THEN 0 ELSE check_failures END,
            check_error = CASE WHEN ? THEN NULL ELSE check_error END,
            last_checked_at = CASE WHEN ? THEN ? ELSE last_checked_at END
@@ -2224,6 +2269,9 @@ export class Store {
         check?.once ? 1 : 0,
         check?.hash ?? null,
         check?.until ?? null,
+        check?.match ?? null,
+        patch.isolated ? 1 : 0,
+        patch.urgent ? 1 : 0,
         fresh ? 1 : 0,
         fresh ? 1 : 0,
         fresh ? 1 : 0,
@@ -2398,6 +2446,7 @@ function toAgent(r: Row): Agent {
     askAll: Number(r.ask_all) === 1,
     tidy: Number(r.tidy) === 1,
     maxLines: Number(r.max_lines ?? 32),
+    quietHours: str(r.quiet_hours),
     chatSeenAt: Number(r.chat_seen_at ?? 0),
     createdAt: Number(r.created_at),
   };
@@ -2582,6 +2631,7 @@ function toReminder(r: Row): Reminder {
         ? {
             command: r.check_command,
             once: Number(r.check_once) === 1,
+            match: str(r.check_match),
             hash: str(r.check_hash),
             failures: Number(r.check_failures ?? 0),
             error: str(r.check_error),
@@ -2590,6 +2640,8 @@ function toReminder(r: Row): Reminder {
             until: r.check_until === null || r.check_until === undefined ? null : Number(r.check_until),
           }
         : null,
+    isolated: Number(r.isolated ?? 0) === 1,
+    urgent: Number(r.urgent ?? 0) === 1,
   };
 }
 
