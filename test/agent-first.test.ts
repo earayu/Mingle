@@ -258,9 +258,11 @@ describe("a note on a chat", () => {
     await until(() => inputs.some((i) => i.includes("how was the patrol?")));
     const first = inputs.find((i) => i.includes("how was the patrol?")) as string;
     expect(first).toContain(`[mingle] About chat ${chat} (Weekend hikes): Status reports here: two lines at most.`);
+    // On a slow machine the turn is still running, so the next message is steered into it.
     channel.receive({ text: "@Alex and tomorrow?" });
-    await until(() => inputs.some((i) => i.includes("and tomorrow?")));
-    expect(inputs.find((i) => i.includes("and tomorrow?"))).not.toContain("[mingle] About chat");
+    const delivered = (r: Rig) => r.turns.flatMap((t) => [t.input, ...t.steered]);
+    const next = await until(() => delivered(current as Rig).find((i) => i.includes("and tomorrow?")));
+    expect(next).not.toContain("[mingle] About chat");
 
     // The owner edits it from the console; the group list carries it.
     const put = await admin("PUT", `/v1/admin/agents/${agentId}/chats/${chat}/note`, { note: "Quiet after 22:00." });
