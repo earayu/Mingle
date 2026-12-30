@@ -202,6 +202,8 @@ export interface AgentView {
   askAll: boolean;
   /** The daily memory tidy-up while the agent is idle (docs/spec.md 4.5). */
   tidy: boolean;
+  /** How many things it works on at the same time (docs/spec.md 4.13); absent on older hosts. */
+  maxLines?: number;
   requests: AccessRequest[];
   /** Things under way at once besides talking: its lines working or waiting their turn (docs/spec.md 4.13). */
   doing: number;
@@ -392,6 +394,8 @@ export interface GroupView {
   groupProgress?: boolean;
   /** Whether it handles what @s the owner there (docs/spec.md 4.2); null where it cannot, absent on older hosts. */
   standIn?: StandIn | null;
+  /** The agent's note on the group: house rules, what stays private; absent on older hosts. */
+  note?: string | null;
   latestAt: number | null;
 }
 
@@ -699,6 +703,10 @@ export const api = {
   access: (id: string) => call<AccessEntry[]>("GET", `/v1/admin/agents/${id}/access`),
   setAskAll: (id: string, on: boolean) => call<AgentView>("PUT", `/v1/admin/agents/${id}/ask-all`, { on }),
   setTidy: (id: string, on: boolean) => call<AgentView>("PUT", `/v1/admin/agents/${id}/tidy`, { on }),
+  setMaxLines: (id: string, max: number) => call<AgentView>("PUT", `/v1/admin/agents/${id}/max-lines`, { max }),
+  /** Null or empty removes it. */
+  setChatNote: (id: string, chatId: string, note: string | null) =>
+    call<{ chat: string; note: string | null }>("PUT", `/v1/admin/agents/${id}/chats/${chatId}/note`, { note }),
   contacts: (id: string) => call<ContactEntry[]>("GET", `/v1/admin/agents/${id}/contacts`),
   /** Name, note (on the person) or bot mark; fields left out stay. */
   editContact: (id: string, contactId: string, patch: { name?: string; note?: string; bot?: boolean }) =>

@@ -68,6 +68,7 @@ const en = {
   "error.task_not_failed": "This task is no longer stopped by an error.",
   "error.task_no_line": "This task is a note: nothing works on it to tell.",
   "error.text_too_long": "That is too long. Keep it under 4000 characters.",
+  "error.max_lines_invalid": "Use a whole number from 1 to 128.",
   "error.ssh_install_failed":
     "Remote installation failed. Check the host’s write permissions and free disk space, then retry or use manual installation.",
   "error.ssh_install_download":
@@ -211,6 +212,9 @@ const en = {
   "agent.pauseBody":
     "Stops what it is doing and takes no new messages until you resume it. Its memory, settings and chat apps are kept.",
   "agent.pauseBusy": "It is working now; pausing stops that work.",
+  "agent.linesTitle": "Things at the same time",
+  "agent.linesBody":
+    "How many long jobs {name} works on at once, beside talking to people. More wait their turn. Each one uses the brain's quota. Default 32, range 1–128.",
   "agent.tidyTitle": "Tidy memory daily",
   "agent.tidyBody":
     "Once a day, after people have talked to it and it has sat idle a while, {name} reviews recent conversations and updates its memory, dropping what is out of date. It sends nothing to chats; each tidy-up uses one harness turn.",
@@ -716,6 +720,13 @@ const en = {
   "groups.threads": "Threads",
   "groups.threadsFollow": "Follow the group",
   "groups.threadsFollowText": "Threads in this group use the settings above.",
+  "groups.note": "Note",
+  "groups.noteHint":
+    "House rules for {name} in this group, like “status reports here: two lines at most”. {name} sees it the first time this group comes up in a conversation, and can edit it too. Up to 2 KB.",
+  "groups.noteEmpty": "No note",
+  "groups.noteAdd": "Add a note",
+  "groups.notePlaceholder": "What {name} should keep in mind here",
+  "groups.noteRemove": "Remove",
   "groups.settings": "Group settings",
   "groups.settingsOf": "Settings for {name}",
   "standIn.title": "Handle mentions of me",
@@ -1136,6 +1147,7 @@ const zh: Record<MessageKey, string> = {
   "error.task_not_failed": "这项任务已经不是出错停下的状态。",
   "error.task_no_line": "这是一条待办记录，没有正在执行的任务可以补充。",
   "error.text_too_long": "内容太长，请控制在 4000 字以内。",
+  "error.max_lines_invalid": "请填 1 到 128 之间的整数。",
   "error.ssh_install_failed": "远端安装失败。请检查主机的目录写入权限和剩余磁盘空间，然后重试或使用手动安装。",
   "error.ssh_install_download": "远端主机无法下载 Node.js。请检查它能否访问 nodejs.org，然后重试。",
   "error.ssh_install_checksum": "Node.js 下载文件校验失败，请重试安装。",
@@ -1267,6 +1279,9 @@ const zh: Record<MessageKey, string> = {
   "agent.pauseTitle": "暂停 {name}",
   "agent.pauseBody": "停下手头的事，并且不再接收新消息，直到你恢复它。记忆、设置和聊天软件都保留。",
   "agent.pauseBusy": "它正在工作，暂停会中止这件事。",
+  "agent.linesTitle": "同时做几件事",
+  "agent.linesBody":
+    "{name}在和人说话之外，最多同时做几件要花时间的事，多的排队。每件都用大脑的额度。默认 32，可设 1–128。",
   "agent.tidyTitle": "每天整理记忆",
   "agent.tidyBody":
     "有人找过它、空闲一段时间后，{name} 每天回顾一次最近的对话，更新记忆：留下要紧的，删掉过时的。不会在聊天里说话。每次整理用掉一轮 harness 额度。",
@@ -1741,6 +1756,13 @@ const zh: Record<MessageKey, string> = {
   "groups.threads": "话题",
   "groups.threadsFollow": "跟随群",
   "groups.threadsFollowText": "群里的话题沿用上面的设置。",
+  "groups.note": "备注",
+  "groups.noteHint":
+    "{name}在这个群里要守的规矩，比如“本群巡检汇报限 2 行”。对话里第一次说到这个群时{name}会看到，它自己也能改。最多 2 KB。",
+  "groups.noteEmpty": "没有备注",
+  "groups.noteAdd": "添加备注",
+  "groups.notePlaceholder": "{name}在这里要记住的事",
+  "groups.noteRemove": "删除",
   "groups.settings": "群设置",
   "groups.settingsOf": "{name}的群设置",
   "standIn.title": "有人 @ 我时替我处理",

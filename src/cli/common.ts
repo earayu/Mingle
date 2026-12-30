@@ -39,6 +39,8 @@ export const OPTIONS = {
   for: { type: "string" },
   by: { type: "string" },
   chat: { type: "string" },
+  full: { type: "boolean" },
+  "text-stdin": { type: "boolean" },
   name: { type: "string" },
   harness: { type: "string" },
   model: { type: "string" },
@@ -121,6 +123,17 @@ export function adminClient(): Call {
   }
   const runtime = JSON.parse(readFileSync(paths.runtime, "utf8")) as { url: string; adminToken: string };
   return (method, path, body) => request(runtime.url, runtime.adminToken, method, path, body);
+}
+
+/**
+ * The owner's routes that are not one agent's (brains, the usage ping, reconnecting): inside an
+ * agent's session they go over its own token through `/v1/agent/owner/*`, which works on an SSH
+ * host with no runtime.json and allows only what an agent may do (docs/spec.md 5.3).
+ */
+export function ownerClient(): Call {
+  if (!process.env.MINGLE_TOKEN) return adminClient();
+  const call = agentClient();
+  return (method, path, body) => call(method, path.replace(/^\/v1\/admin\//, "/v1/agent/owner/"), body);
 }
 
 // -------------------------------------------------------------------- input

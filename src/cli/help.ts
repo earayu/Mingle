@@ -26,20 +26,27 @@ For the owner:
 For agents (inside a session):
   mingle message reply <msg> | send --to <chat|contact> | read <chat> | search <words>
   mingle chat list | info <chat> | hear <chat> --every 1h | --mute | --default
-  mingle chat alias <chat> add|remove <name>
+  mingle chat alias <chat> add|remove <name> | note <chat>
   mingle contact list [name] | info <user> | name <user> "name" | link <user> <user> | unlink <user> | note <user>
   mingle file get <file>
-  mingle task create | run | tell | status | done | list | update | show | retry
-  mingle reminder set | list | snooze | cancel
-  mingle whoami | manual
+  mingle task create | run | tell | status | done | list | update | show | retry | stop
+  mingle reminder set | list | show | edit | snooze | cancel
+  mingle whoami [--all] | manual
 
-Settings, inside a session for the agent itself, or for any agent with --agent <agent>:
+Settings, inside a session for the agent itself, or for any agent with --agent <agent>
+(what a person can do in the console, the agent can do from its session, on an SSH host too):
   mingle avatar <image> | --clear          the agent's picture
-  mingle task show | retry <task>          a task in full; start work that stopped with an error again
+  mingle task show | retry | stop <task>   a task in full; start work that stopped with an error again; stop it
   mingle task tell <task> --agent <agent>  the owner adds something to a task's work (standard input)
-  mingle agent info | rename               who it is and what it runs on
-  mingle chat listen | tier | stand-in | progress | bot-limit
-                                           a group's settings
+  mingle agent info | rename | role        who it is
+  mingle agent harness | model | effort    what it runs on
+  mingle agent tidy | ask-all | max-lines  its daily tidy-up, who may reach it, lines at the same time
+  mingle agent env list | set | delete     its environment variables, by name; values are never shown
+  mingle chat listen | tier | stand-in | progress | bot-limit | note
+                                           a chat's settings
+  mingle harnesses | harness models | usage
+  mingle connections | reconnect | telemetry
+                                           the brains here, its chat apps, the usage ping
   mingle access list | allow | decline | revoke
                                            who may reach the agent
   mingle message needs | retry | ignore    messages that failed or went unanswered
@@ -55,18 +62,22 @@ const GROUPS: Record<string, string> = {
                                            (inside a session, without <agent>: the agent itself)
   mingle agent rename [<agent>] "<name>"   (inside a session, without <agent>: the agent itself)
   mingle agent avatar <agent> <image>      PNG, JPEG or WebP under 2 MB; --clear for the initial again
-  mingle agent harness <agent> <harness-id> [--model <model|default>] [--effort <level|default>]
+  mingle agent harness [<agent>] <harness-id> [--model <model|default>] [--effort <level|default>]
                                            switch its brain; the model goes back to the default unless given
-  mingle agent model <agent> <model|default>
-  mingle agent effort <agent> <level|default>
+  mingle agent model [<agent>] <model|default>
+  mingle agent effort [<agent>] <level|default>
                                            "mingle harness models <id>" lists models and their levels
-  mingle agent tidy <agent> on|off         the daily memory tidy-up
-  mingle agent ask-all <agent> on|off      ask before anyone new reaches it, on every chat app
+  mingle agent tidy [<agent>] on|off       the daily memory tidy-up
+  mingle agent ask-all [<agent>] on|off    ask before anyone new reaches it, on every chat app
+  mingle agent max-lines [<agent>] [<1-128>]
+                                           lines it runs at the same time (default 32); more wait their
+                                           turn. Without a number: the current limit
   mingle agent order <agent> <agent> ...   the order in the console's sidebar
-  mingle agent env <agent> list            names only; values are never shown
-  mingle agent env <agent> set <NAME>      the value on standard input, so it stays out of shell history
-  mingle agent env <agent> delete <NAME>
-  mingle agent role <agent>                replace ROLE.md from standard input
+  mingle agent env [<agent>] list          names only; values are never shown
+  mingle agent env [<agent>] set <NAME>    the value on standard input, so it stays out of shell history
+  mingle agent env [<agent>] delete <NAME>
+  mingle agent role [<agent>]              replace ROLE.md from standard input
+  Inside a session, without <agent>, the settings above are the agent's own.
   mingle agent stop | pause | resume | reset <agent>
   mingle agent diagnostics <agent> [--prompt]
   mingle agent delete <agent> [--remove-home]`,
@@ -93,7 +104,10 @@ const GROUPS: Record<string, string> = {
                                            handle what @-mentions the owner there when they do not answer;
                                            --wait or --mode alone change it while on
   mingle chat progress <chat> on|off       short progress messages in the group while work runs
-  mingle chat bot-limit <chat> <1-100>     consecutive bot turns before Mingle stops an exchange`,
+  mingle chat bot-limit <chat> <1-100>     consecutive bot turns before Mingle stops an exchange
+  mingle chat note <chat>                  the agent's note on this chat, on standard input (at most 2 KB):
+                                           house rules, what stays private. It comes with the first
+                                           message from there in a session. --clear removes it`,
 
   access: `mingle access: who may reach the agent. Inside a session, the agent itself; elsewhere --agent <agent>.
 
@@ -117,7 +131,10 @@ const GROUPS: Record<string, string> = {
 
   mingle task create "<title>" [--from <msg>]
                                            a task that is only a note
-  mingle task run "<title>" --from <msg>   start work that takes a while; the brief on standard input
+  mingle task run "<title>" --from <msg> | --chat <chat>
+                                           start work that takes a while; the brief on standard input.
+                                           --chat when no message asked for it (a reminder): it reports
+                                           in that chat
   mingle task tell <task> [--from <msg>]   pass a message, or a note on standard input, on to that work
   mingle task status "<one line>"          (the work's own session) say how far it is, for the console
   mingle task done <task>                  (the work's own session) finish; the summary on standard input
@@ -126,11 +143,30 @@ const GROUPS: Record<string, string> = {
   mingle task show <task>                  the task in full: what was asked, the steps taken, what was
                                            said, the summary or the error
   mingle task retry <task>                 start work that stopped with an error again
+  mingle task stop <task>                  stop it; its line ends
   mingle task tell <task> --agent <agent>  the owner adds something to the work (standard input); the
                                            work hears it, the agent's conversation is not interrupted
-  show and retry: inside a session for the agent itself; elsewhere add --agent <agent>.`,
+  show, retry and stop: inside a session for the agent itself; elsewhere add --agent <agent>.`,
 
-  harness: `mingle harness: the brains that drive agents.
+  reminder: `mingle reminder: wake the agent later, on a schedule, or when a command's output changes.
+
+  mingle reminder set "<text>" --in 6h | --at <time> | --every daily@09:00 [--chat <chat> | --from <msg>]
+                       [--check <command> [--once] [--for 7d|forever]]
+  mingle reminder list [--full]            one line each; --full shows the whole text and check
+  mingle reminder show <reminder>          one reminder in full
+  mingle reminder edit <reminder> ["<text>" | --text-stdin] [--in | --at | --every ...] [--chat | --from ...]
+                       [--check <command>] [--once] [--for ...]
+                                           change it in place, keeping its ID; what is left out stays
+  mingle reminder snooze <reminder> --by 2h
+  mingle reminder cancel <reminder>`,
+
+  whoami: `mingle whoami: who the agent is, its chat apps, and the work under way.
+
+  mingle whoami                            work still under way
+  mingle whoami --all                      with the work its lines finished`,
+
+  harness: `mingle harness: the brains that drive agents. Inside a session the agent can list them,
+their models and usage; installing, upgrading and signing in stay with the owner.
 
   mingle harnesses [--all]                 installed brains; --all every brain Mingle knows, with
                                            installed, signed-in and update state

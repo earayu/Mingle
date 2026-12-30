@@ -14,6 +14,11 @@ export interface SendRequest {
   readonly files?: readonly string[] | undefined;
   /** Mingle's own word in the chat, not the agent's answer: it settles none of the chat's messages. */
   readonly notice?: boolean;
+  /**
+   * Mingle answering one message itself (`/stop`, the paused note): it answers that message only,
+   * not what the same person sent before it.
+   */
+  readonly quotedOnly?: boolean;
   /** Sent by the line working on this task (docs/spec.md 4.13): replies to it go back to that line. */
   readonly lineTaskId?: string | undefined;
   /**
@@ -175,14 +180,14 @@ export class Outbox {
       if (result.kind === "uncertain") {
         store.setOutboundResult(record.id, "uncertain", null);
         sent.push(store.message(record.id) as Message);
-        if (!request.notice) this.markAnswered(agentId, chat.id, quoted);
+        if (!request.notice) this.markAnswered(agentId, chat.id, quoted, request);
         return report("uncertain");
       }
       const why = result.detail ? ` (${connection.platform}: ${result.detail})` : "";
       if (result.textSent) {
         // The person has the text; only the files are missing. Say so, so nobody sends it twice.
         store.setOutboundResult(record.id, "sent", result.textSent.platformId);
-        if (!request.notice) this.markAnswered(agentId, chat.id, quoted);
+        if (!request.notice) this.markAnswered(agentId, chat.id, quoted, request);
         throw new MingleError(
           `send_${result.code}`,
           `the text was delivered but the file was not${why}: ${failureNext(result.code, "file")}. ` +
@@ -193,7 +198,7 @@ export class Outbox {
       store.setOutboundResult(record.id, "failed", null);
       throw new MingleError(`send_${result.code}`, `${failureNext(result.code, "message")}${why}`, 502);
     }
-    if (!request.notice) this.markAnswered(agentId, chat.id, quoted);
+    if (!request.notice) this.markAnswered(agentId, chat.id, quoted, request);
     return report("sent");
   }
 
@@ -216,13 +221,40 @@ export class Outbox {
   }
 
   /**
-   * A reply answers the quoted message; a plain send answers what the agent has seen in that chat.
-   * Not what the harness queued behind the running turn: the model has not read it yet, and once
-   * marked replied a session restart could no longer hand it back, so it would be lost.
+   * A reply answers the quoted message, and what the same person sent just before it in that chat:
+   * a screenshot, then a line about it, answered once under the last one. A plain send answers what
+   * the agent has seen in that chat. Neither answers what the harness queued behind the running
+   * turn: the model has not read it yet, and once marked replied a session restart could no longer
+   * hand it back, so it would be lost.
    */
-  private markAnswered(agentId: string, chatId: string, quoted: Message | undefined): void {
+  private markAnswered(
+    agentId: string,
+    chatId: string,
+    quoted: Message | undefined,
+    request: Pick<SendRequest, "quotedOnly" | "lineTaskId"> = {},
+  ): void {
     const answered = quoted
-      ? this.store.moveInbound([quoted.id], "reply")
+      ? [
+          ...this.store.moveInbound([quoted.id], "reply"),
+          ...this.store.moveInbound(
+            request.quotedOnly
+              ? []
+              : this.store
+                  // Before it in the order stored: one in the same millisecond still came first.
+                  .chatMessages(chatId, 200, quoted.id)
+                  .filter(
+                    (m) =>
+                      m.direction === "in" &&
+                      m.senderId !== null &&
+                      m.senderId === quoted.senderId &&
+                      // A message one line works on is that line's to answer, not another session's.
+                      (m.lineTaskId ?? null) === (request.lineTaskId ?? null) &&
+                      !this.queued(agentId, m.id),
+                  )
+                  .map((m) => m.id),
+            "send",
+          ),
+        ]
       : this.store.moveInbound(
           this.store
             .chatMessages(chatId, 200)

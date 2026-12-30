@@ -13,8 +13,13 @@ import { actionDetail, fullReason } from "./cold.ts";
  * follow-up resumes the same conversation, or starts a new one with the brief when it cannot.
  */
 
-/** Lines of one agent working at the same time; more wait their turn. */
-export const MAX_LINES = 3;
+/**
+ * Lines of one agent working at the same time unless the owner (or the agent) set another number;
+ * more wait their turn. A busy assistant runs a dozen or two long jobs at once.
+ */
+export const MAX_LINES = 32;
+/** The range `max_lines` may be set to. */
+export const MAX_LINES_RANGE = { min: 1, max: 128 } as const;
 
 export interface LineDeps {
   readonly store: Store;
@@ -187,6 +192,11 @@ export class Lines {
     this.schedule(task.agentId);
   }
 
+  /** The agent's limit changed: start what waits, if there is room now. */
+  reschedule(agentId: string): void {
+    this.schedule(agentId);
+  }
+
   /** What the line's turn is doing this moment, while one is under way. */
   live(taskId: string): LiveStep | undefined {
     const line = this.lines.get(taskId);
@@ -295,12 +305,13 @@ export class Lines {
   private schedule(agentId: string): void {
     if (this.stopping || this.deps.paused(agentId)) return;
     const working = () => [...this.lines.values()].filter((l) => l.agentId === agentId && l.active).length;
+    const most = this.deps.store.agent(agentId)?.maxLines ?? MAX_LINES;
     const waiting = this.deps.store
       .activeLines(agentId)
       .map((task) => ({ task, line: this.line(task) }))
       .filter(({ line }) => !line.active);
     for (const { task, line } of waiting) {
-      if (working() >= MAX_LINES) break;
+      if (working() >= most) break;
       // Queued since a restart with nothing in hand: it starts from its brief again.
       if (!line.pending.length) line.pending.push(this.brief(task));
       void this.run(line);

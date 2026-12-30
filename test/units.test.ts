@@ -98,6 +98,7 @@ describe("formatMessage", () => {
         hearTier: null,
         aliases: [],
         peerId: null,
+        note: null,
       },
       "feishu",
       { ownerId: "u1" },
@@ -141,6 +142,7 @@ describe("message header contacts", () => {
     hearTier: null,
     aliases: [],
     peerId: null,
+    note: null,
   };
   const contact = {
     id: "u7k2",

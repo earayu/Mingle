@@ -204,7 +204,7 @@ erDiagram
 **听群里所有的话（MING-108）。** 小群、家庭群、只有 owner 和 Agent 的工作群里，人说话不会每句都 @ 它；Agent 只等 @，就插不上话，也跟不上大家在聊什么。但全局"每条消息都触发"不行：大群里刷屏、烧额度、抢话；而且每条触发消息都有一整套"必须回应"的机制（实时回复、表情回执、没回复时提示、出错时通知发消息的人），群里每条话下面冒出一张"正在思考"是不可接受的。所以：
 - **按群设置，默认开（MING-129）。** 控制台在 Agent 的"设置 → 群聊"里打开一个群，"听消息"一组的第一行是"听群里所有的话"开关（`PUT /v1/admin/agents/:id/chats/:chatId/listen`，`{ "listen": true }`；MING-283 起从动态挪到设置，动态里的群只留一个到设置的齿轮入口），存为 `chats.listen`（迁移 021）。新群建出来就是开的，迁移 029 把已有的群也打开；owner 可以逐个关掉。默认开不等于放行：还没被 owner 放行的群（4.7）里的话不开始一段，和被 @ 时一样要先放行。私聊本来就每句直达，不受这个开关影响。只对群设置；线程跟着所属的群。owner 手动打开时，还没决定的群视为 owner 放行（4.7）。不给 Agent 级的全局开关，也暂不给 Agent 的 CLI 入口：群里任何人都能叫 Agent 去打开它。
 - **只在平台会把群里所有消息发给机器人时可用**：`Channel.groupMessages`。飞书（`im:message.group_msg`，建应用时默认申请）、Slack、Discord（要开 Message Content Intent）、Telegram（要在 BotFather 关掉隐私模式）。钉钉、企业微信、QQ 在群里只收到 @ 它的消息，个人微信的群能力待实测，iMessage 只有自聊，GitHub 没有群：这些平台不显示这个开关，API 返回 `listen_unsupported`。Discord、Telegram 没开对应权限时开关照样能打开，但收不到没 @ 的话；机器人设置的"权限"一节已经提示"在群里只看得到 @ 它的消息"并给出去开启的入口（见上文）。
-- **是旁听，不是被 @。** 群里没 @ 它的话照旧存为背景（状态 `ignored`，计入 `unseen`），不进入站状态机：不开实时回复，不加表情回执，不进"没有回复"的提示，不进"需要你处理"。Mingle 把一段话合成一条输入交给它，像提醒一样（`enqueueText`，正在跑的一轮结束后才交；例外见下面的"插进正在跑的一轮"）：第一行 `[mingle] Heard in c12: 3 messages said there, none addressed to you. …` 说明这些话不是对它说的、没人等它回答，有值得说的或明显在叫它时才开口，否则什么都不发（也不发"我先不说话"）；下面每条照常带来源行，正文超过 1200 字截断并给出 `message read --around` 命令。它用 `message reply` 回某一条，或 `message send --to <群>` 对群说。
+- **是旁听，不是被 @。** 群里没 @ 它的话照旧存为背景（状态 `ignored`，计入 `unseen`），不进入站状态机：不开实时回复，不加表情回执，不进"没有回复"的提示，不进"需要你处理"。Mingle 把一段话合成一条输入交给它，像提醒一样（`enqueueText`，正在跑的一轮结束后才交；例外见下面的"插进正在跑的一轮"）：第一行只是一行信号 `[mingle] Heard in c12 (3 messages, none addressed to you)`；怎么对待旁听的话（不是对它说的、没人等它回答，有值得说的或明显在叫它时才开口，否则什么都不发，也不发"我先不说话"；怎么回、怎么调低）写在操作指南里，不在每段旁听里重复（MING-296：原来每段都贴一段约 60 词的规则，重度 Agent 一天几百段，全是重复的 token）；下面每条照常带来源行，正文超过 1200 字截断并给出 `message read --around` 命令。它用 `message reply` 回某一条，或 `message send --to <群>` 对群说。
 - **合并、限流。** 一个人在这个群里说了话，就开始等：群里安静 20 秒（`HEAR_QUIET_MS`）后交出这一段；一直有人说话时，最多等 60 秒（`HEAR_MAX_WAIT_MS`）；同一个聊天两段之间至少隔 2 分钟（`HEAR_GAP_MS`）。一段最多 30 条，从开始等的那条起（上一段交出之后才开始等，所以都是它没见过的；它回上一段时别人说的话也在里面，不再按它上次开口截掉）；超过 30 条时只交最新的 30 条，第一行写明"前面还有 N 条没显示"，并给出 `message read <群> --before <第一条>`（MING-134）。等的时候有人 @ 它或回复它，这一段作废：那条消息照常触发，之前的话由它的 `unseen` 提示。等的状态在内存里，重启后从下一条话重新开始。
 - **谁的话会开始一段**：只有人，而且是能使唤它的人（4.7 的 `gate()` 放行：群已放行、这个人没被拒绝）。其他机器人的话不开始一段，但已经开始的一段里有它们的话时一并交出（带 `bot` 标记），机器人之间的规则和熔断不变。暂停的 Agent 不听；关掉开关时，正在等的一段作废。
 - **代价写明。** 开关下的说明写"会多用一些额度"：每一段都是 harness 的一轮。
@@ -217,7 +217,7 @@ erDiagram
   - **档位**：群的桶按档位，存为 `chats.hear_tier`（迁移 031，空 = 按人数）：省 2 个、每 20 分钟补 1 个；均衡 4 个、每 10 分钟补 1 个；快 8 个、每 5 分钟补 1 个。过去 7 天在群和它的线程里说过话的人（不算机器人）不超过 5 个、或者还没数据时用"快"，否则"均衡"；人数每小时数一次。owner 在控制台改档位（`PUT /v1/admin/agents/:id/chats/:chatId/hearing`，`{ "tier": "save" | "balanced" | "fast" | null }`）后立刻生效：群的桶换成新档位，余额只收紧到新容量、不补满，已经在等的快速段也按新档位预留。选中的正好是按人数的默认档时，存为空，跟着人数走。档位不给 Agent：它是 owner 对花费的唯一旋钮，Agent 只能用 `--every` 调慢。
   - **别名（`chats.aliases`，迁移 032）**：群里有人不 @ 它、只叫它的另一个称呼（"小跟班"）时，也算叫了它的名字。别名按群存，线程跟着所属的群。最多 8 个，每个 2–16 个字；不分大小写去重，和 Agent 名、机器人名重复的略过（本来就算）。Agent 用 `mingle chat alias <群> add|remove <名字>`（`POST` / `DELETE /v1/agent/chats/:id/aliases`）加减；owner 在控制台增删（`POST` / `DELETE /v1/admin/agents/:id/chats/:chatId/aliases`，`{ "alias": "小跟班" }`）。两边都是一次加减一个，在服务端当时的列表上改，所以 Agent 刚加的名字不会被控制台的旧快照覆盖。错误码 `alias_invalid`、`too_many_aliases`。别名只让叫它更容易被认出来，花费仍受档位和每人的桶约束，所以 Agent 也可以加。关掉"听所有"时别名保留：它是群的属性，不是节奏。
   - **插进正在跑的一轮**：这一轮正在处理某人在这个聊天里的话（交进这一轮的触发消息是他发的，或交进来的一段里他在聊；`AgentRuntime.handling()`，harness 排队的不算），他又补了一句、而且这段里没有别人的话，这一段走 **steer**：最多等 2 秒（`steerQuietMs`），像插话一样直接送进这一轮（`enqueueText(…, { steer: true })`），不扣令牌、不占两段间隔。等的时候别人也说了话，或者这一轮已经结束，就改走快速通道，在下一轮交。插进去后 10 秒内（`steerLateMs`）这一轮就结束、它在这个聊天里也没再开口，可能没读到：按快速通道立刻再交一次（预留令牌，没令牌就按默认节奏等），只补这一次；插进去后这一轮又跑了 10 秒以上，就当它读到了、选择不说话。
-  - **在聊时的提示语**：快速通道和 steer 的那一段，第一行换成 `[mingle] Heard in c12: 3 messages. You are in a conversation here with Li Lei: what they say is likely meant for you even without an @. …`，要它像聊天一样回：要花点时间就先回一句，一条一个意思；不是对它说的照样可以不说话。一个人连发 3 条以上时加一句 `Li Lei sent 4 messages in a row: answer them once, not each.`。默认节奏的那一段原文不变。操作指南里写明：私聊和它在聊的群里可以分几条短消息回，只是旁听的群里只回一条。
+  - **在聊时的提示语**：快速通道和 steer 的那一段，第一行换成 `[mingle] Heard in c12 (3 messages; in conversation with Li Lei)`，"在聊时怎么回"（他们说的多半是对它说的；要花点时间就先回一句，一条一个意思；不是对它说的照样可以不说话）写在操作指南里。一个人连发 3 条以上时在同一行加一句 `Li Lei sent 4 in a row: answer once.`。操作指南里写明：私聊和它在聊的群里可以分几条短消息回，只是旁听的群里只回一条。
   - **Agent 设了 `--every` 时没有快速通道**，只能调慢不变；`--mute` 照旧。E、令牌、被晾次数只在内存里，重启清零。
   - **内容信号先只记日志**：问句里有"你 / 您 / you"，或在它上一条发言后 60 秒内、没有引用别人。每段那行日志写走了哪条路（`fast` / `steer` / `ride` / `slow`）、几个人、几个在聊、它最后一次开口和命中的信号数，用来决定以后要不要打开。
 - **听多勤，Agent 自己定（MING-129）。** 群开着"听所有"时，Agent 可以按群调低频率，省额度：`mingle chat hear <群> --every 1h`（2 分钟到 7 天，两段之间至少隔这么久），`--mute`（什么都不听，直到有人在这个群或它的线程里 @ 它或回复它），`--default`（回到 Mingle 的节奏）。存为 `chats.hear_pace`、`chats.hear_every_ms`（迁移 028），按群存，线程跟着所属的群（传线程 ID 等于设它的群）。静音期间说的话照旧存为背景、计入 `unseen`，只是不开始一段，等的那一段作废。被 @ 时静音结束、回到默认节奏，Mingle 在那条消息前加一行 `[mingle] Someone in c12 addressed you, so the mute you set there is over …`，让它重新决定；`--every` 一直有效，直到它自己改、owner 恢复默认或关掉开关。
@@ -668,17 +668,18 @@ stateDiagram-v2
 
 **一个 Agent 同时做几件事（MING-120）。** 一个 Agent 只有一个长期会话（4.1）。它写 20 分钟代码时，别的聊天里的简单问题只能插进这一轮或排在后面，群里看到的是"Alex 怎么半天不理人"。现在，要花时间的活，Agent 另开一条"线"去做：线是 Agent 为这一件事开的另一个 harness 会话，就是 Agent 本人的另一份注意力。主会话（前台）继续和人说话。
 
-用户要理解的只有一句话：建一个 Agent，接入聊天软件，跟它说话。"线""前台""router""worker"这些词不出现在界面上，设置里也不加任何选项。
+用户要理解的只有一句话：建一个 Agent，接入聊天软件，跟它说话。"线""前台""router""worker"这些词不出现在界面上；设置里只有一项"同时做几件事"的上限，默认值对绝大多数人够用。
 
 **为什么不是团队（v0.4.0 做过，已删除）。** 团队让 owner 建 Coder、写角色、决定谁带谁，还要回答"成员要不要接 IM"；并行只是从负责人挪到了 Coder，Coder 还是一次一件；追问要负责人转一手。真正要的是"一个能干的同事能同时跟进几件事"，所以并行是 Agent 自带的能力，不是用户搭的结构。也不是 harness 自带的 subagent：subagent 卡住前台这一轮、owner 看不见也停不了、重启就没了、收不到追问。线跑在 Mingle 管的另一个会话里，这几条都没有。
 
 **开一条线**
 
-- 前台用 `mingle task run "<标题>" --from <消息ID>` 开线，标准输入是任务说明（做什么、做到什么程度算完、结果放哪里）。`--from` 必填：线是为某条消息、某个人做事的，要回到那里。前台在原聊天里确认一次，然后结束这一轮。
+- 前台用 `mingle task run "<标题>" --from <消息ID>` 开线，标准输入是任务说明（做什么、做到什么程度算完、结果放哪里）。线是为某条消息、某个人做事的，要回到那里。前台在原聊天里确认一次，然后结束这一轮。
+- 没有消息要回的活（定时提醒触发的巡检、例行汇总）用 `--chat <聊天ID>` 代替 `--from`，两者二选一（MING-296）：任务的 `from_message` 为空，`from_chat` 是这个聊天。线的 `message send` 发到这个聊天（是话题时发到话题），不挂在哪条消息下、不开新话题；它照常能 `task status`、`task done`。说明后面带上这个聊天最近 10 条消息和聊天备注。原来只能借十天前某条旧消息的 `--from` 开线，结果挂在不相干的消息下。
 - 线和任务一一对应：任务表（4.6）多了 `line_state`（`queued` / `running` / `idle` / `ended` / `error`）、`session_id`、`brief`、`summary`、`line_error`（迁移 027），不新建对象。线的大脑和 Agent 相同，工作目录是 `~/.mingle/lines/<agent>/<任务ID>/`，不在主目录里。
-- 一个 Agent 最多同时 3 条线在跑（`MAX_LINES`，内部常量，不放进设置）；多的排队，有空位自动开始。撞上额度沿用现有的额度等待。
+- 一个 Agent 默认最多同时 32 条线在跑（`MAX_LINES`），多的排队，有空位自动开始。撞上额度沿用现有的额度等待。上限按 Agent 存在 `agents.max_lines`（迁移 044，1–128）：控制台 Agent 设置页和 `mingle agent max-lines [<agent>] <数>` 可以看、可以改，会话内不带 `<agent>` 改的是自己；调高后排队的线立刻开始，调低时在跑的不打断，只是不再开新的。原来固定 3 条：重度助理 Agent 同时跟十几二十件长活，大半时间在排队（MING-296）。
 - 会话按轮开、按轮关：一轮结束就关掉进程，等下一件事来再用 OAR 的 `resume` 打开同一个会话；空着的线不占进程。例外是一轮结束时线还有后台任务在跑（Claude Code 不让前台 `sleep` 长等，模型会把长命令放到后台再结束这一轮）：这时会话保持打开，线仍算"进行中"，占着名额，后台任务结束后 harness 自己开一轮接着做；后台任务都结束了、15 秒内 harness 没有开新的一轮，才按平常关掉。之前一律关掉，进程连同后台命令一起被杀，线停在"等回复"，再也不回（2026-11-19 实测发现）。线是否还有后台任务，只看 harness 有没有报告：Grok 的 `monitor`（等外部任务，有输出时 Grok 自己开一轮）和转到后台的命令走 `_x.ai/session/update` 的 `task_backgrounded` / `task_completed`，OAR 0.120.0 没有读这两种通知，线以为没有后台工作，一轮结束就关掉会话，监视进程随之被杀，线再也不回（#196）。Mingle 在 OAR 的补丁里补上了这两种通知（`test/grok-tasks.test.ts`），依据是 Grok 1.0.92 本机会话记录里的真实帧。其他 harness 有不报告的后台工作时，同样会被一轮结束关掉；Kimi Code 的后台任务 OAR 也不报告，是否受影响待验证。
-- 一条消息只开一条线（MING-131）：同一条消息已有排队、在跑或等追问的线时，`task run` 报 `already_running`，提示用 `task tell` 把新的要求交过去。三条线回同一条消息时，群里是三个一模一样的 Alex 各说各的；一条消息里有几件事，交给同一条线做。已关闭、已停下或出错停下的不算，出错后可以重新开线。
+- 一条消息只开一条线（MING-131）：同一条消息已有排队、在跑或等追问的线、且任务还没做完时，`task run` 报 `already_running`，提示用 `task tell` 把新的要求交过去。三条线回同一条消息时，群里是三个一模一样的 Alex 各说各的；一条消息里有几件事，交给同一条线做。已关闭、已停下、出错停下或已做完（`done`）的不算：做完的线以后再为这条消息开，开的是一条干净的新线，不必往几十轮的旧上下文里 `task tell`（MING-296）。有人回复旧线自己发的消息、或在它的话题里说话时，照旧按回复链和话题唤醒那条旧线；同一条来源消息有两条线时，回复来源消息交给最新的那条。
 - 线的第一条输入除了任务说明，还带上它为之工作的那条消息，以及同一聊天里它前面最多 10 条消息（和平时一样的格式），末尾给出 `message read --around` 的命令（MING-131）。说明由前台写，容易漏掉对话里的背景；线不必自己去找。
 - `task create`（只记账、不开线）保留。
 
@@ -817,6 +818,9 @@ MSG
 | `mingle chat info <聊天ID>` | 聊天详情；平台支持时含成员；听所有的群写出当前节奏 |
 | `mingle chat hear <聊天ID> --every 1h \| --mute \| --default` | 调听所有的群多久交一段给它：最多每多久一次（2m–7d）、静音到下次被 @、回到默认（4.2） |
 | `mingle chat alias <聊天ID> add\|remove <名字>` | 群里叫它的另一个称呼：叫到它和叫 Agent 名一样（4.2） |
+| `mingle chat note <聊天ID>` | 这个聊天的备注，正文走标准输入（最多 2 KB），`--clear` 清掉；`chat info` 显示 |
+
+**聊天备注（MING-296）。** 和 `contact note` 一样，只是记在聊天上（`chats.note`，迁移 044）：群规（"本群巡检汇报限 2 行"）、私聊的保密要求（"仅老板私聊保密，勿同步到群"）。原来这些都塞在 `MEMORY.md` 里，Agent 要自己记得哪条规矩属于哪个群，常常串群。会话里某个聊天第一次出现时（那里来的消息、旁听的一段、关联这个聊天的提醒），前面多一行 `[mingle] About chat c12 (群名): 备注`，最多 600 字，超出给出 `chat info` 命令；话题没有自己的备注时用所在群的。同一次会话只给一次，开新会话重新计。线的会话是另开的，说明里总是带上来源聊天的备注。控制台在群设置页和私聊、话题的设置里编辑（`PUT /v1/admin/agents/:id/chats/:chatId/note`），Agent 自己用 `chat note`（`PUT /v1/agent/chats/:id/note`，或会话内的 `/v1/agent/me/chats/:id/note`）。
 
 **联系人**
 
@@ -841,7 +845,7 @@ MSG
 | 命令 | 作用 |
 |---|---|
 | `mingle task create <标题>` | 新建任务，`--from <消息ID>` 记录来源 |
-| `mingle task run <标题> --from <消息ID>` | 为要花时间的活开一条线，说明从标准输入读（4.13） |
+| `mingle task run <标题> --from <消息ID> \| --chat <聊天ID>` | 为要花时间的活开一条线，说明从标准输入读；没有消息要回时用 `--chat`（4.13） |
 | `mingle task tell <任务ID>` | 把一条消息（`--from`）或一句话（标准输入）转给那条线 |
 | `mingle task status "<一句话>"` | 线用：没有话题可说时报一句进度，只显示在控制台（4.13） |
 | `mingle task done <任务ID>` | 线用：交付后结束，总结从标准输入读，前台下一次输入时读到 |
@@ -849,13 +853,16 @@ MSG
 | `mingle task update <任务ID> --status <状态>` | 更新状态 |
 | `mingle task show <任务ID>` | 任务详情：来源消息、说明、最近的步骤、相关消息、owner 的补充、总结或出错原因（4.13"任务详情"） |
 | `mingle task retry <任务ID>` | 让出错停下的线从停下的地方接着做 |
+| `mingle task stop <任务ID>` | 停下一件事：线立刻结束，任务关闭（会话内走 `/v1/agent/me/tasks/:id/stop`；带 `--agent` 是 owner 的关闭，Agent 会收到通知） |
 
 **提醒**
 
 | 命令 | 作用 |
 |---|---|
 | `mingle reminder set <内容>` | `--in 30m`、`--at <时间>` 或 `--every daily@09:00`；`--from <消息ID>` 挂到一条消息上，到点时引用它；只记聊天时用 `--chat <聊天ID>`；`--every 5m --check '<命令>'` 由 Mingle 按周期执行命令，输出变了才触发，`--once` 触发一次后结束，`--for 3d` 设检查期限（默认 7 天，最长 `90d`，或 `--for forever` 永久有效，4.6） |
-| `mingle reminder list` | 列出提醒 |
+| `mingle reminder list` | 列出提醒，一条一行：内容和检查命令各压成一行、最多 80 字；`--full` 显示完整多行内容和检查 |
+| `mingle reminder show <提醒ID>` | 一条提醒的全部内容和检查 |
+| `mingle reminder edit <提醒ID>` | 原地修改，ID 不变：内容（位置参数或 `--text-stdin`）、`--in / --at / --every`、`--chat / --from`、`--check / --once / --for`；没给的保持原样（时间也不重算）。换了检查命令会先跑一次、显示新基线，失败计数清零（`PATCH /v1/agent/reminders/:id`，MING-296） |
 | `mingle reminder snooze <提醒ID> --by 2h` | 推迟到从现在起的 `--by` 之后；周期提醒只推迟下一次 |
 | `mingle reminder cancel <提醒ID>` | 取消 |
 
@@ -863,24 +870,26 @@ MSG
 
 | 命令 | 作用 |
 |---|---|
-| `mingle whoami` | 自己的名字、各 IM 上的连接及状态，以及在做的事（4.13） |
+| `mingle whoami` | 自己的名字、各 IM 上的连接及状态，以及还在做的事（4.13）；做完的线默认不列，`--all` 才列 |
 | `mingle manual` | 完整的操作指南 |
 
 **设置与管理：CLI 与控制台功能对齐（MING-290）**
 
 控制台能改的，`mingle` 都能改，Agent 也能用它管理 Mingle。命令按作用对象走两条路：
 
-- **Agent 自身的设置**：自己的头像和名字、自己所在群的设置、谁能找它、自己需要处理的消息。在会话内不带 `--agent` 时用令牌走 `/v1/agent/me/*`（头像另有 `PUT / DELETE /v1/agent/avatar`，请求体是图片原始字节），不需要写自己是谁；跑在 Remote SSH 主机上的 Agent 只有 HTTP，也能用。服务端把这些请求转到 `/v1/admin/agents/<它自己>/*` 的同一处理，只放行白名单里的路径：`GET` 详情、`PATCH` 只改 `name`、头像、`GET groups|access|needs|chats/<聊天>`、群设置（`listen`、`hearing`、`stand-in`、`group-progress`、`bot-turn-limit`）、准入、`messages/retry|ignore`。大脑、模型、思考强度、环境变量、连接、暂停 / 重置 / 删除仍只认 admin 令牌，令牌越权报 `owner_only`。线（4.13）只能读，写入照旧报 `line_out_of_scope`。
+- **Agent 自身的设置：人能在控制台对它做的，它在会话里都能做（MING-296，维护者批准）。** Mingle 更多是给 Agent 用的：Agent 受 owner 之托调自己的模型、思考强度或查额度时，原来在 Remote SSH 主机上（没有本机 `runtime.json`）被 `owner_only` 拦死。在会话内不带 `--agent` 时用令牌走 `/v1/agent/me/*`（头像另有 `PUT / DELETE /v1/agent/avatar`，请求体是图片原始字节），不需要写自己是谁；跑在 Remote SSH 主机上的 Agent 只有 HTTP，也能用。服务端把这些请求转到 `/v1/admin/agents/<它自己>/*` 的同一处理，只放行白名单（`SELF_ROUTES`）里的路径：`GET` 详情；`PATCH` 改 `name`、`role`、`harness`、`model`、`effort`、`tidy`、`askAll`、`maxLines`（别的键报 `owner_only`）；`PUT role|tidy|ask-all|max-lines`；头像；`GET groups|access|needs|chats/<聊天>`；聊天设置（`listen`、`hearing`、`stand-in`、`group-progress`、`bot-turn-limit`、`note`）；准入；`messages/retry|ignore`；自己的任务 `GET tasks/<任务>`、`POST tasks/<任务>/retry|stop`；环境变量 `GET env`（只有名字）、`PUT|DELETE env/<名字>`。**环境变量只能写、删，没有任何读明文值的接口**，值不会流进对话日志（第 4 条约束不变）。
+- **大脑、连接和心跳**：不属于某个 Agent 的 owner 路由，Agent 在会话里经 `/v1/agent/owner/*` 用同一处理，只放行白名单（`OWNER_ROUTES`）：`GET harnesses`、`harnesses/<id>/models`、`brains`、`brains/<id>/usage|sign-in|update`，`GET|PUT telemetry`，以及 `POST connections/<连接>/reconnect`（只限它自己的连接，别人的报 `not_found`）。CLI 在会话内（有 `MINGLE_TOKEN`）自动走这条路，所以 `mingle harnesses`、`harness models|usage`、`connections`（会话内列自己的）、`reconnect`、`telemetry` 在本机和 SSH 主机上都能用。安装、升级、登录大脑，增删连接，暂停 / 重置 / 删除 Agent，SSH 主机和代理仍只认 admin 令牌，越权报 `owner_only`。线（4.13）只能读，写入照旧报 `line_out_of_scope`。
 - **全局和跨 Agent 的管理**：读本机 `runtime.json` 里的 admin 令牌走 `/v1/admin/*`。会话外用、或带 `--agent <agent>` 时，上面的自身设置也走这条路。远端 Agent 的 ID 带主机前缀，经 `remoteGateway` 转到那台主机。
 
 | 命令 | 作用 |
 |---|---|
 | `mingle avatar <图片> \| --clear`、`mingle agent avatar <agent> <图片> \| --clear` | 头像（PNG、JPEG、WebP，≤ 2 MB）。CLI 先按文件头和大小检查，服务端再按字节检查一遍 |
 | `mingle agent info [<agent>]`、`agent rename [<agent>] "<名字>"` | 详情（名字、slug、头像、大脑、模型、effort、状态、两个开关、主目录、连接）和改名；会话内省略 `<agent>` 指自己 |
-| `mingle agent harness <agent> <id> [--model] [--effort]`、`agent effort <agent> <档位\|default>` | 换大脑（没给 `--model` 时回到默认模型）、改思考强度，配合已有的 `agent model` |
-| `mingle agent tidy\|ask-all <agent> on\|off`、`agent order <agent...>` | 每日整理记忆、所有渠道都先问 owner、侧栏顺序（没列到的排在后面，顺序不变） |
-| `mingle agent env <agent> list \| set <NAME> \| delete <NAME>` | 环境变量（4.4）。`list` 只有名字、更新时间、是否缺值；`set` 的值只从标准输入读，不进 shell 历史和 `ps`，输出不回显 |
-| `mingle chat listen\|tier\|stand-in\|progress\|bot-limit <聊天> ...` | 群设置（4.2）：听所有的话、旁听档位（`default` 跟随群人数）、替我处理（`--wait 15s\|10m\|2h`、`--mode ask\|answer`，开着时可以只改其一）、处理进度消息、机器人连续轮次上限 1–100。`chat info` 列出全部当前值，`chat hear <聊天> --default --agent <agent>` 是 owner 把节奏恢复默认 |
+| `mingle agent harness [<agent>] <id> [--model] [--effort]`、`agent model [<agent>] <模型\|default>`、`agent effort [<agent>] <档位\|default>` | 换大脑（没给 `--model` 时回到默认模型）、改模型、改思考强度；会话内省略 `<agent>` 指自己 |
+| `mingle agent role [<agent>]` | 用标准输入替换 ROLE.md；会话内省略 `<agent>` 指自己 |
+| `mingle agent tidy\|ask-all [<agent>] on\|off`、`agent max-lines [<agent>] [<1-128>]`、`agent order <agent...>` | 每日整理记忆、所有渠道都先问 owner、同时几条线（不给数字时显示当前值，4.13）、侧栏顺序（没列到的排在后面，顺序不变） |
+| `mingle agent env [<agent>] list \| set <NAME> \| delete <NAME>` | 环境变量（4.4）。`list` 只有名字、更新时间、是否缺值；`set` 的值只从标准输入读，不进 shell 历史和 `ps`，输出不回显；会话内省略 `<agent>` 指自己 |
+| `mingle chat listen\|tier\|stand-in\|progress\|bot-limit\|note <聊天> ...` | 聊天设置（4.2）。`note` 是聊天备注（见 5.3"聊天"）；其余是群设置：听所有的话、旁听档位（`default` 跟随群人数）、替我处理（`--wait 15s\|10m\|2h`、`--mode ask\|answer`，开着时可以只改其一）、处理进度消息、机器人连续轮次上限 1–100。`chat info` 列出全部当前值，`chat hear <聊天> --default --agent <agent>` 是 owner 把节奏恢复默认 |
 | `mingle access list \| allow\|decline\|revoke <联系人或聊天ID>` | 准入（4.7）：等待中、已允许、已拒绝；`c` 开头的是群，其余是联系人。`revoke` 即把已允许的改成拒绝 |
 | `mingle message needs \| retry <消息ID...>\|--all \| ignore <消息ID...>` | 控制台「需要你处理」：等待重试、失败、没回的入站消息（新接口 `GET /v1/admin/agents/:id/needs`，同时带上等待准入的人和群） |
 | `mingle harnesses [--all]`、`harness models\|usage\|install [--plan]\|upgrade\|sign-in <id>` | 大脑：`--all` 列出 OAR 认识的全部大脑及安装、登录、可更新状态；安装、升级、登录作为任务轮询到结束，链接和设备码打印到 stderr，任务要回答时从标准输入读一行 |
@@ -890,7 +899,7 @@ MSG
 
 **帮助分级，不撑大操作指南。** 操作指南每次会话都注入，只用十几行列出能管理什么、按什么分组，并要求先跑 `"$MINGLE_CLI" <组> --help` 看准确用法；完整参数写在各组的 `--help` 里（`agent`、`avatar`、`chat`、`access`、`message`、`harness`、`connect`、`ssh`）。组内未知子命令的 `next:` 指向该组的 `--help`。
 
-**护栏写在操作指南里。** 改设置、群配置、准入、环境变量、连接或 Agent 生命周期，只响应带 `owner` 标记的消息；别人要求（包括"放我朋友进来"）就说由 owner 决定，什么也不改。删除 Agent、断开机器人、移除主机、拒绝某人这类破坏性操作先告诉 owner 后果，等 owner 同意。服务端不额外拦：会话里的命令分不出是谁让它跑的，这和 Agent 能用的其他本机权限一样，靠指南约束（见 4.7 对陌生人请求的说明）。
+**护栏写在操作指南里。** 改设置、大脑、聊天配置、准入、环境变量、连接或 Agent 生命周期，只响应带 `owner` 标记的消息；别人要求（包括"放我朋友进来"）就说由 owner 决定，什么也不改。删除 Agent、断开机器人、移除主机、拒绝某人这类破坏性操作先告诉 owner 后果，等 owner 同意。服务端不额外拦：会话里的命令分不出是谁让它跑的，这和 Agent 能用的其他本机权限一样，靠指南约束（见 4.7 对陌生人请求的说明）。
 
 ### 5.4 输出约定
 
@@ -1163,9 +1172,9 @@ flowchart TD
 
 | 表 | 内容 |
 |---|---|
-| `agents` | 名字、slug、头像、harness、模型、思考强度、权限模式、当前会话 ID、冷启动替换掉的上一个会话 ID（4.1）、状态 |
+| `agents` | 名字、slug、头像、harness、模型、思考强度、权限模式、当前会话 ID、冷启动替换掉的上一个会话 ID（4.1）、状态、同时几条线（4.13） |
 | `connections` | 所属 Agent、平台、机器人身份、连接状态、凭据引用 |
-| `chats` | 所属连接、平台侧 ID、类型（群 / 私聊 / 话题）、名称、线程所属的群（4.2） |
+| `chats` | 所属连接、平台侧 ID、类型（群 / 私聊 / 话题）、名称、线程所属的群（4.2）、聊天备注（5.3） |
 | `contacts` | 所属连接、平台侧用户 ID、平台给的名字、owner 或 Agent 起的名字、是否机器人、所属的人和是谁关联的（4.2）。升级时从已有消息的发送者和 owner 补建 |
 | `people` | 所属 Agent、名字、备注（4.2） |
 | `messages` | 所属聊天、方向、发送者、内容、附件引用、平台消息 ID、时间、处理状态 |

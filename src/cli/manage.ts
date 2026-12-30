@@ -1,7 +1,18 @@
 import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { adminClient, agentClient, type Call, CliError, type Flags, need, print, readStdin, time } from "./common.ts";
+import {
+  adminClient,
+  agentClient,
+  type Call,
+  CliError,
+  type Flags,
+  need,
+  ownerClient,
+  print,
+  readStdin,
+  time,
+} from "./common.ts";
 
 /**
  * Everything the console can set, from the command line (docs/spec.md 5.3 "设置与管理").
@@ -18,6 +29,25 @@ function scope(flags: Flags, usage: string): { call: Call; base: string; self: b
   if (flags.agent) return { call: adminClient(), base: `/v1/admin/agents/${enc(flags.agent)}`, self: false };
   if (process.env.MINGLE_TOKEN) return { call: agentClient(), base: "/v1/agent/me", self: true };
   throw new CliError("agent_required", `outside an agent's session, name the agent: ${usage} --agent <agent>`);
+}
+
+const inSession = (flags: Flags) => !flags.agent && Boolean(process.env.MINGLE_TOKEN);
+
+/**
+ * One agent's setting with the agent named first (the owner's form) or not at all (the agent's own,
+ * inside its session): `self` says whether these arguments are the agent's own form. `rest` is what
+ * comes after the agent.
+ */
+function target(
+  args: string[],
+  flags: Flags,
+  self: boolean,
+  usage: string,
+): { call: Call; base: string; rest: string[] } {
+  if (flags.agent) return { call: adminClient(), base: `/v1/admin/agents/${enc(flags.agent)}`, rest: args };
+  if (self && process.env.MINGLE_TOKEN) return { call: agentClient(), base: "/v1/agent/me", rest: args };
+  const agent = need(args[0], "agent_required", usage);
+  return { call: adminClient(), base: `/v1/admin/agents/${enc(agent)}`, rest: args.slice(1) };
 }
 
 function onOff(value: string | undefined, usage: string): boolean {
@@ -82,6 +112,7 @@ interface AgentView {
   statusDetail: string | null;
   askAll: boolean;
   tidy: boolean;
+  maxLines: number;
   home: string;
   connections: { id: string; platform: string; bot: string | null; state: string; owner: boolean }[];
 }
@@ -96,6 +127,7 @@ function agentInfo(a: AgentView): string {
     `status: ${a.status}${a.statusDetail ? `: ${a.statusDetail}` : ""}`,
     `ask before anyone new reaches it, on every chat app: ${yes(a.askAll)}`,
     `daily memory tidy-up: ${yes(a.tidy)}`,
+    `lines at the same time: up to ${a.maxLines}`,
     `home: ${a.home}`,
     ...(a.connections.length
       ? a.connections.map(
@@ -132,9 +164,9 @@ async function agentCommand(action: string | undefined, args: string[], flags: F
     }
     case "harness": {
       const usage =
-        "usage: mingle agent harness <agent> <harness-id> [--model <model|default>] [--effort <level|default>]";
-      const { call, base } = admin(need(args[0], "agent_required", usage));
-      const harness = need(args[1], "harness_required", `${usage}; "mingle harnesses" lists them`);
+        "usage: mingle agent harness [<agent>] <harness-id> [--model <model|default>] [--effort <level|default>]";
+      const { call, base, rest } = target(args, flags, args.length === 1, usage);
+      const harness = need(rest[0], "harness_required", `${usage}; "mingle harnesses" lists them`);
       const model = flags.model === undefined || flags.model === "default" ? null : flags.model;
       const agent = await call<AgentView>("PATCH", base, {
         harness,
@@ -148,10 +180,47 @@ async function agentCommand(action: string | undefined, args: string[], flags: F
       );
       return true;
     }
+    case "model": {
+      const usage = "usage: mingle agent model [<agent>] <model|default>";
+      const { call, base, rest } = target(args, flags, args.length === 1, usage);
+      const choice = need(rest[0]?.trim(), "model_required", usage);
+      const agent = await call<AgentView>("PATCH", base, { model: choice === "default" ? null : choice });
+      print(agent, () =>
+        agent.model
+          ? `model set to ${agent.model}; it applies from the next message`
+          : "model set to the harness default; it applies from the next message",
+      );
+      return true;
+    }
+    case "role": {
+      const usage = "usage: mingle agent role [<agent>] <<'ROLE' ... ROLE";
+      const { call, base } = target(args, flags, args.length === 0, usage);
+      const role = flags["role-file"] ? readFileSync(flags["role-file"], "utf8") : await readStdin();
+      await call("PUT", `${base}/role`, { role });
+      print({ ok: true }, () => "role updated; it applies from the next message");
+      return true;
+    }
+    case "max-lines": {
+      const usage = "usage: mingle agent max-lines [<agent>] [<1-128>]";
+      const number = (v: string | undefined) => v !== undefined && /^\d+$/.test(v);
+      const self = args.length === 0 || (args.length === 1 && number(args[0]));
+      const { call, base, rest } = target(args, flags, self, usage);
+      if (rest[0] !== undefined && !number(rest[0])) throw new CliError("max_lines_invalid", usage);
+      const agent =
+        rest[0] === undefined
+          ? await call<AgentView>("GET", base)
+          : await call<AgentView>("PUT", `${base}/max-lines`, { max: Number(rest[0]) });
+      print({ maxLines: agent.maxLines }, () =>
+        rest[0] === undefined
+          ? `up to ${agent.maxLines} lines at the same time; more wait their turn`
+          : `up to ${agent.maxLines} lines at the same time from now on; more wait their turn`,
+      );
+      return true;
+    }
     case "effort": {
-      const usage = "usage: mingle agent effort <agent> <level|default>";
-      const { call, base } = admin(need(args[0], "agent_required", usage));
-      const level = need(args[1], "effort_required", `${usage}; "mingle harness models <id>" lists the levels`);
+      const usage = "usage: mingle agent effort [<agent>] <level|default>";
+      const { call, base, rest } = target(args, flags, args.length === 1, usage);
+      const level = need(rest[0], "effort_required", `${usage}; "mingle harness models <id>" lists the levels`);
       const agent = await call<AgentView>("PATCH", base, { effort: level === "default" ? null : level });
       print(
         agent,
@@ -161,9 +230,9 @@ async function agentCommand(action: string | undefined, args: string[], flags: F
     }
     case "tidy":
     case "ask-all": {
-      const usage = `usage: mingle agent ${action} <agent> on|off`;
-      const { call, base } = admin(need(args[0], "agent_required", usage));
-      const on = onOff(args[1], usage);
+      const usage = `usage: mingle agent ${action} [<agent>] on|off`;
+      const { call, base, rest } = target(args, flags, args[0] === "on" || args[0] === "off", usage);
+      const on = onOff(rest[0], usage);
       const agent = await call<AgentView>("PUT", `${base}/${action}`, { on });
       print(agent, () =>
         action === "tidy"
@@ -200,13 +269,12 @@ async function agentCommand(action: string | undefined, args: string[], flags: F
   return false;
 }
 
-async function envCommand(args: string[], _flags: Flags): Promise<boolean> {
-  const usage = "usage: mingle agent env <agent> list | set <NAME> (value on standard input) | delete <NAME>";
-  const { call, base } = {
-    call: adminClient(),
-    base: `/v1/admin/agents/${enc(need(args[0], "agent_required", usage))}`,
-  };
-  const sub = args[1] ?? "list";
+async function envCommand(args: string[], flags: Flags): Promise<boolean> {
+  const usage = "usage: mingle agent env [<agent>] list | set <NAME> (value on standard input) | delete <NAME>";
+  // Inside its session the agent's own variables: names only, values go in and never come out.
+  const self = inSession(flags) && ["list", "set", "delete", undefined].includes(args[0]);
+  const { call, base, rest } = target(args, flags, self, usage);
+  const sub = rest[0] ?? "list";
   if (sub === "list") {
     const vars = await call<{ name: string; updatedAt: number; missing: boolean }[]>("GET", `${base}/env`);
     print(vars, () =>
@@ -218,14 +286,14 @@ async function envCommand(args: string[], _flags: Flags): Promise<boolean> {
     );
     return true;
   }
-  const name = need(args[2], "name_required", usage);
+  const name = need(rest[1], "name_required", usage);
   if (sub === "set") {
     // From standard input only: an argument would stay in shell history and show in `ps`.
     const value = (await readStdin()).replace(/\r?\n$/, "");
     if (!value)
       throw new CliError(
         "value_required",
-        `pass the value on standard input: mingle agent env ${args[0]} set ${name} < file`,
+        `pass the value on standard input: mingle agent env ${self ? "" : `${args[0]} `}set ${name} < file`,
       );
     await call("PUT", `${base}/env/${enc(name)}`, { value });
     print({ ok: true, name }, () => `${name} set; it applies from the next message`);
@@ -286,7 +354,7 @@ export function settingsText(s: ChatSettings | null): string[] {
 }
 
 async function chatCommand(action: string | undefined, args: string[], flags: Flags): Promise<boolean> {
-  const settings = ["listen", "tier", "stand-in", "progress", "bot-limit"];
+  const settings = ["listen", "tier", "stand-in", "progress", "bot-limit", "note"];
   // The agent's own list, info, hear and alias are its session commands; with --agent they are the owner's.
   if (!settings.includes(action ?? "") && !flags.agent) return false;
   const usage = `usage: ${groupUsage(action)}`;
@@ -307,11 +375,27 @@ async function chatCommand(action: string | undefined, args: string[], flags: Fl
       return true;
     }
     case "info": {
-      const info = await call<{ chat: string; kind: string; name: string | null; group: ChatSettings | null }>(
-        "GET",
-        `${base}/chats/${chat()}`,
+      const info = await call<{
+        chat: string;
+        kind: string;
+        name: string | null;
+        note: string | null;
+        group: ChatSettings | null;
+      }>("GET", `${base}/chats/${chat()}`);
+      print(info, () =>
+        [
+          `${info.chat}  ${info.kind}  ${info.name ?? "-"}`,
+          ...settingsText(info.group),
+          info.note ? `note:\n${info.note}` : "no note",
+        ].join("\n"),
       );
-      print(info, () => [`${info.chat}  ${info.kind}  ${info.name ?? "-"}`, ...settingsText(info.group)].join("\n"));
+      return true;
+    }
+    case "note": {
+      const id = chat();
+      const note = flags.clear ? null : need((await readStdin()).trim(), "note_required", usage);
+      const result = await call<{ chat: string; note: string | null }>("PUT", `${base}/chats/${id}/note`, { note });
+      print(result, () => (result.note ? `saved the note on ${result.chat}` : `${result.chat} has no note now`));
       return true;
     }
     case "hear": {
@@ -414,6 +498,7 @@ function groupUsage(action: string | undefined): string {
     "stand-in": "mingle chat stand-in <chat> on|off [--wait 15s|10m|2h] [--mode ask|answer]",
     progress: "mingle chat progress <chat> on|off",
     "bot-limit": "mingle chat bot-limit <chat> <1-100>",
+    note: "mingle chat note <chat> <<'NOTE' ... NOTE | mingle chat note <chat> --clear",
   };
   return forms[action ?? ""] ?? "mingle chat --help";
 }
@@ -627,7 +712,8 @@ async function harnessCommand(
   args: string[],
   flags: Flags,
 ): Promise<boolean> {
-  const call = adminClient();
+  // Inside a session over the agent's token: it may look, not install or sign in (docs/spec.md 5.3).
+  const call = ownerClient();
   if (group === "harnesses" || (group === "harness" && action === "list")) {
     if (!flags.all) {
       const list = await call<{ id: string; name: string; version?: string }[]>("GET", "/v1/admin/harnesses");
@@ -930,8 +1016,13 @@ async function connectionCommand(
 ): Promise<boolean> {
   switch (group) {
     case "connections": {
-      const status = await adminClient()<{ agents: AgentView[] }>("GET", "/v1/admin/status");
-      const agents = action ? status.agents.filter((a) => a.id === action || a.slug === action) : status.agents;
+      // Inside a session: its own chat apps, over its token.
+      const agents =
+        inSession(flags) && !action
+          ? [await agentClient()<AgentView>("GET", "/v1/agent/me")]
+          : await adminClient()<{ agents: AgentView[] }>("GET", "/v1/admin/status").then((status) =>
+              action ? status.agents.filter((a) => a.id === action || a.slug === action) : status.agents,
+            );
       if (action && !agents.length)
         throw new CliError("agent_not_found", `no agent "${action}"; "mingle status" lists them`);
       const rows = agents.flatMap((a) => a.connections.map((c) => ({ agent: a.slug, ...c })));
@@ -959,7 +1050,7 @@ async function connectionCommand(
         "connection_required",
         'usage: mingle reconnect <connection>; "mingle connections" lists them',
       );
-      const result = await adminClient()<{ state: string | null; detail: string | null }>(
+      const result = await ownerClient()<{ state: string | null; detail: string | null }>(
         "POST",
         `/v1/admin/connections/${enc(id)}/reconnect`,
       );
@@ -1151,6 +1242,15 @@ async function taskCommand(action: string | undefined, args: string[], flags: Fl
       const { call, base } = scope(flags, usage.replace(/^usage: /, ""));
       const task = await call<{ id: string; title: string }>("POST", `${base}/tasks/${enc(id)}/retry`);
       print(task, () => `${task.id} (${task.title}) starts again from where it stopped`);
+      return true;
+    }
+    case "stop": {
+      const usage = "usage: mingle task stop <task-id>";
+      const id = need(args[0], "task_id_required", usage);
+      const { call, base, self } = scope(flags, usage.replace(/^usage: /, ""));
+      // The owner's stop is the console's close: the agent hears of it.
+      const result = await call<{ changed: boolean }>("POST", `${base}/tasks/${enc(id)}/${self ? "stop" : "close"}`);
+      print(result, () => (result.changed ? `${id} stopped; its line ends` : `${id} was already finished`));
       return true;
     }
     case "tell": {

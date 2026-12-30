@@ -11,7 +11,7 @@ import {
   isCold,
   RECENT_ACTIONS,
 } from "./cold.ts";
-import { formatHandoff, renderMessage } from "./format.ts";
+import { chatNoteLine, formatHandoff, renderMessage } from "./format.ts";
 import { MEMORY_LIMIT, memoryHint, memoryHintDue, memorySize, readRole, tidyDue, tidyText } from "./home.ts";
 import { renderManual } from "./manual.ts";
 
@@ -161,6 +161,8 @@ export interface TextTrack {
 /** How a text input relates to a chat: the people in it whose words it carries, and whether it goes into a running turn. */
 export interface TextOptions {
   readonly track?: TextTrack;
+  /** The chat it is about: the agent's note on that chat comes with it, once a session (docs/spec.md 5.1). */
+  readonly chatId?: string;
   /** What was heard in a chat from these people: the turn it goes into is handling them there. */
   readonly about?: { readonly chatId: string; readonly people: readonly string[] };
   /**
@@ -604,7 +606,7 @@ export class AgentRuntime {
     const messageIds = [...delivered];
     const text = batch
       .flatMap((p) => {
-        if (p.kind === "text") return [p.text];
+        if (p.kind === "text") return [`${p.chatId ? this.introduceChat(p.chatId) : ""}${p.text}`];
         if (p.kind === "nudge") return [nudgeText(p.ids)];
         if (p.kind === "handoff") {
           const handoff = this.deps.store.handoff(p.id);
@@ -862,7 +864,7 @@ export class AgentRuntime {
     };
     const rendered = renderMessage(store, message, { unseen, ...(quoted ? { quoted } : {}) });
     if (!rendered) return "";
-    const text = `${this.introduce(message.senderId, chat.connectionId)}${rendered}`;
+    const text = `${this.introduceChat(chat.id)}${this.introduce(message.senderId, chat.connectionId)}${rendered}`;
     if (!this.retried.delete(messageId)) return text;
     // An old message coming back: the agent should know it is late, not treat it as new.
     return `[mingle] Retry: ${message.id} was not answered when it arrived (see its time). Reply to it now, and say briefly that the answer is late.\n${text}`;
@@ -890,6 +892,19 @@ export class AgentRuntime {
       lines.push(`Your note: ${short}`);
     }
     return `${lines.join("\n")}\n`;
+  }
+
+  /**
+   * The agent's note on a chat (a thread goes by its own note, else its group's), the first time
+   * that chat comes up in this session (docs/spec.md 5.1 "chat note"). Empty when there is none.
+   */
+  private introduceChat(chatId: string): string {
+    const line = chatNoteLine(this.deps.store, chatId);
+    if (!line) return "";
+    const key = `chat:${line.chat}`;
+    if (this.introduced.has(key)) return "";
+    this.introduced.add(key);
+    return `${line.text}\n`;
   }
 
   private async ensureSession(): Promise<HarnessSession> {

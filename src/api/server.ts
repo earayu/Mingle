@@ -28,6 +28,7 @@ import {
   type Handoff,
   type HearPace,
   type Message,
+  type Reminder,
   type Task,
   type TaskStatus,
 } from "../store/store.ts";
@@ -50,25 +51,50 @@ const LINE_WRITES: readonly (readonly [string, RegExp])[] = [
 ];
 
 /**
- * What an agent may change about itself through `/v1/agent/me/*` (docs/spec.md 5.3 "自身设置"), as
- * paths under `/v1/admin/agents/<its id>`: its picture and name, the settings of its own groups,
- * who may reach it, and its messages that need handling. Its brain, environment variables,
- * connections and life (pause, reset, delete) stay with the owner's admin token.
+ * What an agent may do about itself through `/v1/agent/me/*` (docs/spec.md 5.3 "自身设置"), as
+ * paths under `/v1/admin/agents/<its id>`: what a person can do about it in the console, it can do
+ * from its session too, on this computer or an SSH host. Its picture, name, role, brain, effort,
+ * tidy-up, who may reach it and how many lines it runs; the settings of its own chats; its messages
+ * that need handling; its tasks; its environment variables, by name only: values go in and never
+ * come out. Its life (pause, reset, delete) stays with the owner.
  */
 const SELF_ROUTES: readonly (readonly [string, RegExp])[] = [
   ["GET", /^$/],
   ["PATCH", /^$/],
   ["PUT", /^\/avatar$/],
   ["DELETE", /^\/avatar$/],
+  ["PUT", /^\/(role|tidy|ask-all|max-lines)$/],
   ["GET", /^\/(groups|access|needs)$/],
   ["GET", /^\/chats\/[^/]+$/],
-  ["PUT", /^\/chats\/[^/]+\/(listen|stand-in|group-progress|hearing|bot-turn-limit)$/],
+  ["PUT", /^\/chats\/[^/]+\/(listen|stand-in|group-progress|hearing|bot-turn-limit|note)$/],
   ["DELETE", /^\/chats\/[^/]+\/hearing$/],
   ["POST", /^\/(contacts|chats)\/[^/]+\/access$/],
   ["POST", /^\/messages\/(retry|ignore)$/],
-  // Its own tasks in full, and starting work that stopped with an error again (docs/spec.md 4.13).
+  // Its own tasks in full, starting work that stopped with an error again, stopping one (docs/spec.md 4.13).
   ["GET", /^\/tasks\/[^/]+$/],
-  ["POST", /^\/tasks\/[^/]+\/retry$/],
+  ["POST", /^\/tasks\/[^/]+\/(retry|stop)$/],
+  // Names of its variables, never values (docs/spec.md 4.4): set and delete only.
+  ["GET", /^\/env$/],
+  ["PUT", /^\/env\/[^/]+$/],
+  ["DELETE", /^\/env\/[^/]+$/],
+];
+
+/** What an agent may change about itself in one `PATCH /v1/agent/me`. */
+const SELF_PATCH_KEYS = new Set(["name", "role", "harness", "model", "effort", "tidy", "askAll", "maxLines"]);
+
+/**
+ * The owner's routes that are not one agent's, which an agent may use from its session
+ * (`/v1/agent/owner/*`, docs/spec.md 5.3): the brains on this computer, their models and usage,
+ * and the usage ping's switch. Reconnecting a chat app is checked to be one of its own.
+ */
+const OWNER_ROUTES: readonly (readonly [string, RegExp])[] = [
+  ["GET", /^\/harnesses$/],
+  ["GET", /^\/harnesses\/[^/]+\/models$/],
+  ["GET", /^\/brains$/],
+  ["GET", /^\/brains\/[^/]+\/(usage|sign-in|update)$/],
+  ["GET", /^\/telemetry$/],
+  ["PUT", /^\/telemetry$/],
+  ["POST", /^\/connections\/[^/]+\/reconnect$/],
 ];
 
 /**
@@ -176,9 +202,18 @@ export function createApi(mingle: Mingle): Hono<Env> {
     }));
     const line = c.get("line");
     // What it is doing at once: each line's task and how far it is (docs/spec.md 4.13).
+    // Finished work stays out unless asked for (`whoami --all`): a line that is done still rests idle.
+    const all = c.req.query("all") === "1";
     const doing = (line ? [store.taskById(line)].filter((t) => t !== undefined) : store.lineTasks(agent.id, 0))
-      .filter((t) => t.status !== "closed" && t.lineState !== "ended")
-      .map((t) => ({ id: t.id, title: t.title, status: t.status, line: t.lineState, from: t.fromMessage }));
+      .filter((t) => t.status !== "closed" && t.lineState !== "ended" && (all || t.status !== "done"))
+      .map((t) => ({
+        id: t.id,
+        title: t.title,
+        status: t.status,
+        line: t.lineState,
+        from: t.fromMessage,
+        chat: t.fromChat,
+      }));
     return c.json({
       name: agent.name,
       harness: agent.harness,
@@ -264,7 +299,7 @@ export function createApi(mingle: Mingle): Hono<Env> {
       text: body.text ?? "",
       ...(task?.fromMessage && !inOwnThread ? { replyTo: task.fromMessage } : {}),
       // No thread yet: the line's first word about its work opens one, where the chat app can.
-      ...(task && !task.threadChat ? { inThread: { title: task.title } } : {}),
+      ...(task?.fromMessage && !task.threadChat ? { inThread: { title: task.title } } : {}),
       files: resolveFiles(mingle.homeDir(agent), body.files),
       lineTaskId: line,
     });
@@ -318,6 +353,7 @@ export function createApi(mingle: Mingle): Hono<Env> {
       platform: connection?.platform,
       kind: chat.kind,
       name: chat.name,
+      note: chat.note,
       members,
       hearing,
       settings,
@@ -423,6 +459,13 @@ export function createApi(mingle: Mingle): Hono<Env> {
     return c.json({ person: person?.id ?? null, note: person?.note ?? null });
   });
 
+  /** The agent's note on a chat (docs/spec.md 5.1 "chat note"): `{ "note": "..." }`, or null to remove it. */
+  app.put("/v1/agent/chats/:id/note", async (c) => {
+    const body = objectBody(await c.req.json<unknown>());
+    const chat = mingle.setChatNote(c.get("agent").id, c.req.param("id"), body.note ?? null);
+    return c.json({ chat: chat.id, note: chat.note });
+  });
+
   app.get("/v1/agent/chats/:id/messages", (c) => {
     const agent = c.get("agent");
     const chat = store.agentChat(agent.id, c.req.param("id"));
@@ -504,17 +547,26 @@ export function createApi(mingle: Mingle): Hono<Env> {
   app.post("/v1/agent/tasks/run", async (c) => {
     const agent = c.get("agent");
     refuseIfStopped(agent);
-    const body = await c.req.json<{ title?: string; from?: string; brief?: string }>();
+    const body = await c.req.json<{ title?: string; from?: string; chat?: string; brief?: string }>();
     if (!body.title?.trim())
       throw new MingleError(
         "title_required",
         'give the task a title: mingle task run "Fix the login" --from <message-id>',
       );
-    if (!body.from)
-      throw new MingleError("from_required", "pass --from <message-id>: the message the work is for, where it answers");
+    if (body.from && body.chat)
+      throw new MingleError("flags_conflict", "pass --from <message-id> or --chat <chat-id>, not both");
+    if (!body.from && !body.chat)
+      throw new MingleError(
+        "from_required",
+        "pass --from <message-id>: the message the work is for, where it answers; or --chat <chat-id> when no message asked for it (a reminder)",
+      );
     if (!body.brief?.trim())
       throw new MingleError("brief_required", "pass the brief on standard input: what to do, and what done looks like");
-    const task = mingle.runTask(agent.id, { title: body.title.trim(), from: body.from, brief: body.brief.trim() });
+    const task = mingle.runTask(agent.id, {
+      title: body.title.trim(),
+      ...(body.from ? { from: body.from } : { chat: body.chat as string }),
+      brief: body.brief.trim(),
+    });
     // Whether the acknowledgement opens a thread for the work, so the main session can say where to follow it.
     return c.json({ ...task, thread: task.threadChat ? "existing" : mingle.canOpenThread(task) ? "opens" : "none" });
   });
@@ -583,31 +635,38 @@ export function createApi(mingle: Mingle): Hono<Env> {
     return c.json(mingle.setTaskStatus(agent.id, c.req.param("id"), status, Boolean(line)));
   });
 
-  app.post("/v1/agent/reminders", async (c) => {
-    const agent = c.get("agent");
-    const body = await c.req.json<{
-      text: string;
-      in?: string;
-      at?: string;
-      every?: string;
-      chat?: string;
-      from?: string;
-      check?: string;
-      once?: boolean;
-      for?: string;
-    }>();
-    if (!body.text?.trim())
+  type ReminderBody = {
+    text?: string;
+    in?: string;
+    at?: string;
+    every?: string;
+    chat?: string;
+    from?: string;
+    check?: string;
+    once?: boolean;
+    for?: string;
+  };
+
+  /**
+   * What a reminder will be, from `reminder set`, or from `reminder edit` over the one it changes
+   * (`before`): what the edit leaves out stays as it was, its next time included.
+   */
+  const planReminder = async (agent: Agent, body: ReminderBody, before?: Reminder) => {
+    const text = (body.text ?? before?.body ?? "").trim();
+    if (!text)
       throw new MingleError(
         "text_required",
         'say what to be reminded of: mingle reminder set "Check the forecast" --in 6h',
       );
     if (body.chat && !store.agentChat(agent.id, body.chat)) throw notFound("chat", body.chat);
-    // Set for a message: its chat is the reminder's chat.
-    let chatId = body.chat ?? null;
+    // Set for a message: its chat is the reminder's chat. An edit naming neither keeps both.
+    const moved = body.chat !== undefined || body.from !== undefined;
+    let chatId = before && !moved ? before.chatId : (body.chat ?? null);
+    const sourceMessageId = before && !moved ? before.sourceMessageId : (body.from ?? null);
     if (body.from) {
       const source = store.agentMessage(agent.id, body.from);
       if (!source) throw notFound("message", body.from);
-      if (chatId && chatId !== source.chatId) {
+      if (body.chat && body.chat !== source.chatId) {
         throw new MingleError(
           "chat_mismatch",
           `${body.from} is in ${source.chatId}; leave out --chat when you pass --from`,
@@ -615,16 +674,19 @@ export function createApi(mingle: Mingle): Hono<Env> {
       }
       chatId = source.chatId;
     }
-    if (body.for !== undefined && body.check === undefined)
+    const command = body.check ?? before?.check?.command;
+    if (body.for !== undefined && command === undefined)
       throw new MingleError("check_required", "--for goes with --check: it says how long to keep checking");
-    if (body.once && body.check === undefined)
+    if (body.once && command === undefined)
       throw new MingleError("check_required", "--once goes with --check: it ends the reminder after the first change");
-    if (body.check !== undefined && !body.every)
-      throw new MingleError("check_needs_every", "a check runs on a schedule: pass --every 5m with --check");
     const now = Date.now();
+    const timed = body.every !== undefined || body.in !== undefined || body.at !== undefined;
     let rule = "once";
     let next: number;
-    if (body.every) {
+    if (!timed && before) {
+      rule = before.rule;
+      next = before.nextFireAt ?? now;
+    } else if (body.every) {
       rule = body.every.includes(":") || body.every.includes("@") ? body.every : `every:${body.every}`;
       next = nextFire(rule, now);
     } else if (body.in) {
@@ -637,35 +699,71 @@ export function createApi(mingle: Mingle): Hono<Env> {
     } else {
       throw new MingleError("when_required", "pass one of --in 30m, --at <time> or --every daily@09:00");
     }
-    // A check runs once now: a broken command fails here, and the agent sees where things stand.
-    let check: { command: string; once: boolean; hash: string; until: number | null } | null = null;
+    if (command !== undefined && rule === "once")
+      throw new MingleError("check_needs_every", "a check runs on a schedule: pass --every 5m with --check");
+    if (command !== undefined && rule.startsWith("every:") && nextFire(rule, now) - now < CHECK_MIN_INTERVAL_MS)
+      throw new MingleError("check_too_often", "check at most once a minute: --every 1m or longer");
+    let check: { command: string; once: boolean; hash: string | null; until: number | null } | null = null;
     // The first run's output goes back in this response only; only its hash is kept.
     let checkOutput: string | null = null;
-    if (body.check !== undefined) {
-      const command = checkCommand(body.check);
-      if (rule.startsWith("every:") && nextFire(rule, now) - now < CHECK_MIN_INTERVAL_MS)
-        throw new MingleError("check_too_often", "check at most once a minute: --every 1m or longer");
+    if (body.check !== undefined || (command !== undefined && !before?.check)) {
+      // A new check runs once now: a broken command fails here, and the agent sees where things stand.
+      const fresh = checkCommand(command as string);
       const until = checkUntil(body.for, now);
-      const result = await mingle.probeCheck(agent.id, command);
+      const result = await mingle.probeCheck(agent.id, fresh);
       if (!result.ok)
         throw new MingleError(
           "check_failed",
           `the check ${result.error}. Fix the command and set the reminder again; it must exit 0`,
         );
-      check = { command, once: body.once === true, hash: result.hash, until };
+      check = { command: fresh, once: body.once === true, hash: result.hash, until };
       checkOutput = result.output;
+    } else if (before?.check) {
+      check = {
+        command: before.check.command,
+        once: body.once ?? before.check.once,
+        hash: before.check.hash,
+        until: body.for !== undefined ? checkUntil(body.for, now) : before.check.until,
+      };
     }
+    return { text, rule, next, chatId, sourceMessageId, check, checkOutput };
+  };
+
+  app.post("/v1/agent/reminders", async (c) => {
+    const agent = c.get("agent");
+    const plan = await planReminder(agent, await c.req.json<ReminderBody>());
     const reminder = store.createReminder({
-      check,
+      check: plan.check ? { ...plan.check, hash: plan.check.hash ?? "" } : null,
       agentId: agent.id,
-      body: body.text.trim(),
-      rule,
+      body: plan.text,
+      rule: plan.rule,
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      chatId,
-      sourceMessageId: body.from ?? null,
-      nextFireAt: next,
+      chatId: plan.chatId,
+      sourceMessageId: plan.sourceMessageId,
+      nextFireAt: plan.next,
     });
-    return c.json(check ? { ...reminder, checkOutput } : reminder);
+    return c.json(plan.check ? { ...reminder, checkOutput: plan.checkOutput } : reminder);
+  });
+
+  /** Change a reminder in place, keeping its ID (`reminder edit`): what is left out stays as it was. */
+  app.patch("/v1/agent/reminders/:id", async (c) => {
+    const agent = c.get("agent");
+    const before = store.reminder(agent.id, c.req.param("id"));
+    if (!before || before.nextFireAt === null) throw notFound("reminder", c.req.param("id"));
+    const body = await c.req.json<ReminderBody>();
+    const plan = await planReminder(agent, body, before);
+    // A check running on the old command or schedule is let go; the next one runs on the new.
+    if (before.check) mingle.abortCheck(agent.id, before.id);
+    const reminder = store.updateReminder(agent.id, before.id, {
+      body: plan.text,
+      rule: plan.rule,
+      chatId: plan.chatId,
+      sourceMessageId: plan.sourceMessageId,
+      nextFireAt: plan.next,
+      check: plan.check,
+    });
+    if (!reminder) throw notFound("reminder", before.id);
+    return c.json(plan.checkOutput !== null ? { ...reminder, checkOutput: plan.checkOutput } : reminder);
   });
 
   // "Not yet, look again in 2h": the next fire moves to `by` from now; a recurring reminder then keeps its rule.
@@ -710,11 +808,15 @@ export function createApi(mingle: Mingle): Hono<Env> {
         throw new MingleError("avatar_too_large", "use an image under 2 MB", 413);
       }
       body = await c.req.arrayBuffer();
-      // Its own name only: the brain is the owner's to choose.
       if (method === "PATCH") {
         const patch = objectBody(JSON.parse(Buffer.from(body).toString("utf8") || "null"));
-        if (Object.keys(patch).some((key) => key !== "name") || typeof patch.name !== "string")
-          throw new MingleError("owner_only", 'you can change only your own name here: send { "name": "..." }', 403);
+        const other = Object.keys(patch).filter((key) => !SELF_PATCH_KEYS.has(key));
+        if (other.length || !Object.keys(patch).length)
+          throw new MingleError(
+            "owner_only",
+            `you can change ${[...SELF_PATCH_KEYS].join(", ")} here${other.length ? `, not ${other.join(", ")}` : ""}`,
+            403,
+          );
       }
     }
     const search = new URL(c.req.url).search;
@@ -727,6 +829,35 @@ export function createApi(mingle: Mingle): Hono<Env> {
       }),
     );
   };
+  /**
+   * The owner's routes an agent may use from its session (OWNER_ROUTES): the same handlers, so an
+   * agent on an SSH host sees what the console shows there. A chat app it reconnects is its own.
+   */
+  app.all("/v1/agent/owner/*", async (c) => {
+    const rest = c.req.path.slice("/v1/agent/owner".length);
+    const method = c.req.method;
+    if (!OWNER_ROUTES.some(([m, path]) => m === method && path.test(rest)))
+      throw new MingleError(
+        "owner_only",
+        'only your owner can do this, with the Mingle app or "mingle" in their terminal',
+        403,
+      );
+    const reconnect = /^\/connections\/([^/]+)\/reconnect$/.exec(rest);
+    if (reconnect && store.connection(decodeURIComponent(reconnect[1] ?? ""))?.agentId !== c.get("agent").id)
+      throw notFound("connection", decodeURIComponent(reconnect[1] ?? ""));
+    const headers = new Headers({ authorization: `Bearer ${mingle.adminToken}` });
+    const type = c.req.header("content-type");
+    if (type) headers.set("content-type", type);
+    const body = method === "GET" ? undefined : await c.req.arrayBuffer();
+    return app.fetch(
+      new Request(`http://127.0.0.1/v1/admin${rest}${new URL(c.req.url).search}`, {
+        method,
+        headers,
+        ...(body?.byteLength ? { body } : {}),
+      }),
+    );
+  });
+
   app.all("/v1/agent/me", (c) => forwardSelf(c, ""));
   app.all("/v1/agent/me/*", (c) => forwardSelf(c, c.req.path.slice("/v1/agent/me".length)));
   // The agent's picture, as `mingle avatar` sends it: the raw image bytes.
@@ -1205,6 +1336,8 @@ export function createApi(mingle: Mingle): Hono<Env> {
             botTurnLimit: chat.botTurnLimit,
             // As in the conversations: only where the bot is connected and can show progress.
             groupProgress: mingle.liveConnection(chat.connectionId)?.startLive ? chat.groupProgress : undefined,
+            // The agent's note on the group (docs/spec.md 5.3 "聊天备注").
+            note: chat.note,
             latestAt: chat.lastAt,
           };
         }),
@@ -1219,13 +1352,14 @@ export function createApi(mingle: Mingle): Hono<Env> {
     const chat = store.agentChat(agentId, chatId);
     if (!chat) throw notFound("chat", chatId);
     const group = chat.parentId ? (store.chat(chat.parentId) ?? chat) : chat;
-    if (group.kind === "dm") return { chat: chat.id, kind: chat.kind, name: chat.name, group: null };
+    if (group.kind === "dm") return { chat: chat.id, kind: chat.kind, name: chat.name, note: chat.note, group: null };
     const platform = store.connection(group.connectionId)?.platform;
     const settable = Boolean(platform && mingle.hasChannel(platform) && mingle.channel(platform).groupMessages);
     return {
       chat: chat.id,
       kind: chat.kind,
       name: chat.name,
+      note: chat.note,
       group: {
         id: group.id,
         access: group.access,
@@ -1242,6 +1376,13 @@ export function createApi(mingle: Mingle): Hono<Env> {
   app.get("/v1/admin/agents/:id/chats/:chatId", (c) =>
     c.json(chatSettings(mingle.agent(c.req.param("id")).id, c.req.param("chatId"))),
   );
+
+  /** The agent's note on a chat (docs/spec.md 5.1 "chat note"), as the console edits it. */
+  app.put("/v1/admin/agents/:id/chats/:chatId/note", async (c) => {
+    const body = objectBody(await c.req.json<unknown>());
+    const chat = mingle.setChatNote(c.req.param("id"), c.req.param("chatId"), body.note ?? null);
+    return c.json({ chat: chat.id, note: chat.note });
+  });
 
   /**
    * What needs the owner (DESIGN.md "需要你处理"): messages the agent failed, did not answer or is
@@ -1520,6 +1661,13 @@ export function createApi(mingle: Mingle): Hono<Env> {
     return c.json(agentView(mingle.agent(c.req.param("id"))));
   });
 
+  /** How many lines it runs at the same time (docs/spec.md 4.13). */
+  app.put("/v1/admin/agents/:id/max-lines", async (c) => {
+    const { max } = objectBody(await c.req.json<unknown>());
+    mingle.setMaxLines(c.req.param("id"), max);
+    return c.json(agentView(mingle.agent(c.req.param("id"))));
+  });
+
   app.get("/v1/admin/agents/:id/work", (c) => {
     const agent = mingle.agent(c.req.param("id"));
     // Open tasks, and the work its lines finished in the last day.
@@ -1624,6 +1772,14 @@ export function createApi(mingle: Mingle): Hono<Env> {
     mingle.cancelReminder(c.req.param("id"), c.req.param("reminderId"));
     return c.json({ ok: true });
   });
+
+  /**
+   * The agent stops one of its own tasks from its session (`task stop`, through `/v1/agent/me`): its
+   * line ends as with the owner's close, without telling the agent what it did itself.
+   */
+  app.post("/v1/admin/agents/:id/tasks/:taskId/stop", (c) =>
+    c.json({ changed: mingle.closeTask(c.req.param("id"), c.req.param("taskId"), "agent") }),
+  );
 
   /** The owner closes an open task. `changed` is false when it was already done or closed. */
   app.post("/v1/admin/agents/:id/tasks/:taskId/close", (c) =>
@@ -1829,8 +1985,23 @@ export function createApi(mingle: Mingle): Hono<Env> {
   app.get("/v1/admin/agents/:id", (c) => c.json(agentView(mingle.agent(c.req.param("id")))));
 
   app.patch("/v1/admin/agents/:id", async (c) => {
-    const body = await c.req.json<Partial<Pick<Agent, "name" | "harness" | "model" | "effort">>>();
+    const { role, tidy, askAll, maxLines, ...body } = await c.req.json<
+      Partial<Pick<Agent, "name" | "harness" | "model" | "effort">> & {
+        role?: unknown;
+        tidy?: unknown;
+        askAll?: unknown;
+        maxLines?: unknown;
+      }
+    >();
     const id = c.req.param("id");
+    // Checked before anything changes, so a bad value leaves the rest as it was.
+    if (role !== undefined && typeof role !== "string") throw new MingleError("role_invalid", "give the role as text");
+    for (const [key, on] of [
+      ["tidy", tidy],
+      ["askAll", askAll],
+    ] as const)
+      if (on !== undefined && typeof on !== "boolean")
+        throw new MingleError(`${key === "askAll" ? "ask_all" : key}_invalid`, `give ${key} as true or false`);
     if (body.harness !== undefined || body.model !== undefined || body.effort !== undefined) {
       const agent = mingle.agent(id);
       const harness = body.harness ?? agent.harness;
@@ -1843,6 +2014,10 @@ export function createApi(mingle: Mingle): Hono<Env> {
           throw new MingleError("effort_unavailable", "The model changed. Choose the reasoning effort again.", 409);
       }
     }
+    if (maxLines !== undefined) mingle.setMaxLines(id, maxLines);
+    if (typeof tidy === "boolean") mingle.setTidy(id, tidy);
+    if (typeof askAll === "boolean") mingle.setAskAll(id, askAll);
+    if (typeof role === "string") await mingle.setRole(id, role);
     return c.json(agentView(await mingle.updateAgent(id, body)));
   });
 
