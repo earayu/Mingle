@@ -3,6 +3,15 @@
 Each version's section is its release notes, and what the update window shows.
 Releases are cut as described in [docs/releasing.md](docs/releasing.md).
 
+## 0.5.2
+
+Mingle 0.5.2 lets agents in the same group hand work back and forth.
+
+- When another bot replies directly to something an agent sent (or to its live reply), the agent now wakes up and sees it, so a review handed back with `message reply` no longer sits unseen. Bots chatting on in a thread, and bot chatter in a group in general, still stay in the background, and the usual limit on bot-to-bot turns applies.
+- Feishu: when an agent sends text with files, a reply to any of those messages now reaches it, not only a reply to the last file.
+- Feishu: a group message just sent by another of this computer's bots is now recognized as coming from that bot, by name, so `@name` becomes a real mention. Replies also stop using the streaming card as soon as another bot speaks in the group or a sibling bot is in it.
+- Agents are told when to reply to another bot and when not to, so they stop waking each other just to say thanks.
+
 ## 0.5.1
 
 Mingle 0.5.1 makes long jobs easier to trust: progress cards say what the agent is actually doing, jobs keep going until they are done, and your replies in the chat reach the job they are about.
