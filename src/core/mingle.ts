@@ -337,6 +337,8 @@ export class Mingle {
   readonly store: Store;
   readonly outbox: Outbox;
   private readonly replies: LiveReplies;
+  /** Background tasks that had their own progress card (`openTaskCard`), the latest few hundred. */
+  private readonly taskCards = new Set<string>();
   readonly adminToken = randomBytes(24).toString("base64url");
   private apiUrl = "";
   private readonly runtimes = new Map<string, AgentRuntime>();
@@ -485,9 +487,20 @@ export class Mingle {
       source: (task) => this.lineSource(task),
       thread: (task) => this.lineThread(task),
       paused: (id) => this.paused.has(id) || this.deleting.has(id),
-      onActivity: (taskId, kind, detail) => this.replies.activity(lineScope(taskId), kind, detail),
+      onActivity: (taskId, kind, detail, subject) => {
+        // The line's first step: its work gets a card where the chat has no thread for it.
+        if (kind === "tool") this.openTaskCard(taskId);
+        this.replies.activity(lineScope(taskId), kind, detail, subject);
+      },
+      onStep: (taskId, phase, tool, subject) => this.replies.step(lineScope(taskId), phase, tool, subject),
       onSettled: (taskId, outcome) => {
-        for (const id of this.replies.openForScope(lineScope(taskId))) this.replies.settle(id, outcome);
+        // A line that rests with its task open says why, honestly (docs/spec.md 4.13 "等回复与已暂停"):
+        // it asked and waits for the answer, or it stopped short; not "no reply yet".
+        const task = this.store.taskById(taskId);
+        const open = outcome === "unanswered" && task?.status === "in_progress" && task.lineState !== "ended";
+        if (open && task.waitingFor) this.replies.wait(lineScope(taskId), task.waitingFor);
+        const how = open ? (task.waitingFor ? "asked" : "stalled") : outcome;
+        for (const id of this.replies.openForScope(lineScope(taskId))) this.replies.settle(id, how);
       },
       log: (line) => this.log(line),
     });
@@ -1409,7 +1422,8 @@ export class Mingle {
       ...(this.options.emptyTurnWaitMs !== undefined ? { emptyTurnWaitMs: this.options.emptyTurnWaitMs } : {}),
       ...(this.options.stallMs !== undefined ? { stallMs: this.options.stallMs } : {}),
       coldStart: { rebuild: coldRebuildFor(this.options.coldStart, agent) },
-      onActivity: (kind, detail) => this.replies.activity(agent.id, kind, detail),
+      onActivity: (kind, detail, subject) => this.replies.activity(agent.id, kind, detail, subject),
+      onStep: (phase, tool, subject) => this.replies.step(agent.id, phase, tool, subject),
       onSettled: (ids, outcome, why) => {
         const note = why && { ...why, harness: this.harnessName(agent.id) };
         for (const id of ids) this.replies.settle(id, outcome, note);
@@ -2317,6 +2331,7 @@ export class Mingle {
           platformMessageId: inbound.platformId,
           senderId,
           connection: live,
+          ownerDm: chat.kind === "dm" && inbound.sender.id === ownerId,
         });
       }
       this.handToLine(line, message.id);
@@ -2334,6 +2349,7 @@ export class Mingle {
         platformMessageId: inbound.platformId,
         senderId,
         connection: live,
+        ownerDm: chat.kind === "dm" && inbound.sender.id === ownerId,
       });
     }
     this.runtimes.get(connection.agentId)?.enqueueMessage(message.id);
@@ -3210,7 +3226,12 @@ export class Mingle {
   }
 
   /** A message going back to the agent shows progress again, like a new one. */
-  private reopenReply(agentId: string, message: Message, live: ChannelConnection): void {
+  private reopenReply(
+    agentId: string,
+    message: Message,
+    live: ChannelConnection,
+    task?: { readonly scope: string; readonly title: string; readonly progress: string | null },
+  ): void {
     const chat = this.store.chat(message.chatId);
     const connection = chat && this.store.connection(chat.connectionId);
     if (!chat || !connection || !message.platformId) return;
@@ -3218,6 +3239,8 @@ export class Mingle {
     this.replies.open({
       messageId: message.id,
       agentId,
+      ...(task ? { scope: task.scope, title: task.title, progress: task.progress } : {}),
+      ownerDm: chat.kind === "dm" && Boolean(message.senderId) && message.senderId === connection.ownerId,
       platform: connection.platform,
       chat: { platformId: chat.platformId, kind: chat.kind, ...(chat.name ? { name: chat.name } : {}) },
       groupProgress: (chat.parentId ? this.store.chat(chat.parentId) : chat)?.groupProgress ?? true,
@@ -3670,7 +3693,7 @@ export class Mingle {
       return `[mingle] This work has a thread: ${task.threadChat}. "message send" goes there; talk there as the work goes, and reply to ${task.fromMessage} only with the result.`;
     return this.canOpenThread(task)
       ? `[mingle] Your first "message send" opens a thread under ${task.fromMessage} for this work; talk there as the work goes, and reply to ${task.fromMessage} only with the result.`
-      : '[mingle] This chat has no threads: do not post progress in it. Say how far you are with "$MINGLE_CLI" task status instead; message send only to ask the person something.';
+      : '[mingle] This chat has no threads: do not post progress in it. Say how far you are with "$MINGLE_CLI" task status instead (it shows on your progress card and in the console); message send only to ask the person something.';
   }
 
   /** The agent's note on a chat, for a line's brief: a line opens its own session, so it always comes. */
@@ -3749,6 +3772,8 @@ export class Mingle {
     });
     this.log(`${this.store.agent(agentId)?.name ?? agentId}: line ${task.id} for ${message.id}`);
     this.lines.start(task);
+    // Acknowledged before the task was started: its card opens now.
+    this.openTaskCard(task.id);
     return this.store.task(agentId, task.id) as Task;
   }
 
@@ -3788,11 +3813,40 @@ export class Mingle {
     if (how.progress && said) this.store.updateLine(task.id, { progress: firstLine(said) });
   }
 
-  /** A line says how far it is, where it has no thread to say it in: the console shows it. */
+  /**
+   * A background task in a chat with no thread for it (a direct chat, a group without threads) gets
+   * a progress card of its own once the main session has acknowledged it (docs/spec.md 4.13): the
+   * line's steps, `task status` and `task wait` show there, and its answer takes the card's place.
+   */
+  openTaskCard(taskId: string): void {
+    // Once per task: after its answer took the card's place, a last `task done` opens no new one.
+    if (this.taskCards.has(taskId)) return;
+    const task = this.store.taskById(taskId);
+    if (!task?.fromMessage || task.threadChat || task.status !== "in_progress") return;
+    if (task.lineState === "ended" || task.lineState === "error" || this.canOpenThread(task)) return;
+    // The main session's own card for the message is still open: this one opens after its answer.
+    if (this.replies.isOpen(task.fromMessage)) return;
+    const scope = lineScope(task.id);
+    if (this.replies.openForScope(scope).length > 0) return;
+    const message = this.store.message(task.fromMessage);
+    const chat = message && this.store.chat(message.chatId);
+    const live = chat && this.live.get(chat.connectionId);
+    if (!message || !live) return;
+    this.taskCards.add(task.id);
+    while (this.taskCards.size > TASK_CARDS_KEPT) {
+      const oldest = this.taskCards.values().next().value;
+      if (oldest === undefined) break;
+      this.taskCards.delete(oldest);
+    }
+    this.reopenReply(task.agentId, message, live, { scope, title: task.title, progress: task.progress });
+  }
+
+  /** A line says how far it is, where it has no thread to say it in: the console shows it, and its card. */
   taskProgress(agentId: string, taskId: string, text: string): Task {
     const task = this.store.task(agentId, taskId);
     if (!task) throw notFound("task", taskId);
     this.store.updateLine(task.id, { progress: firstLine(text) });
+    this.replies.progress(lineScope(task.id), firstLine(text));
     return this.store.task(agentId, task.id) as Task;
   }
 
@@ -3806,6 +3860,7 @@ export class Mingle {
     if (task.status === "done" || task.status === "closed")
       throw new MingleError("task_finished", `${task.id} is ${task.status}; it waits for nothing`, 409);
     this.store.updateLine(task.id, { waitingFor: firstLine(text) });
+    this.replies.wait(lineScope(task.id), firstLine(text));
     return this.store.task(agentId, task.id) as Task;
   }
 
@@ -3908,6 +3963,9 @@ function firstLine(text: string): string {
   const line = text.trim().split("\n", 1)[0]?.trim() ?? "";
   return line.length > 120 ? `${line.slice(0, 119)}…` : line;
 }
+
+/** How many tasks `openTaskCard` remembers having opened a card for. */
+const TASK_CARDS_KEPT = 500;
 
 /** LiveReplies scope key for a task's line, kept separate from the main session and other lines. */
 function lineScope(taskId: string): string {

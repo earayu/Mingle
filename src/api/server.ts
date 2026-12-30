@@ -287,6 +287,9 @@ export function createApi(mingle: Mingle): Hono<Env> {
     });
     // What it answers in the thread is how far it is; the answer to the message itself is the result.
     if (task) mingle.lineSpoke(task.id, report, { progress: Boolean(line) && original.id !== task.fromMessage });
+    // The main session acknowledged work a line took on, where no thread opened for it: the work
+    // gets a progress card of its own (docs/spec.md 4.13).
+    if (!line && task && report.state === "sent") mingle.openTaskCard(task.id);
     return c.json(report);
   });
 

@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import type { Harness, HarnessSession, TurnEnd } from "../harness/harness.ts";
 import type { Agent, Store, Task } from "../store/store.ts";
 import { actionDetail, fullReason } from "./cold.ts";
+import { type ToolSubject, toolSubject } from "./live.ts";
 
 /**
  * Several things at once (docs/spec.md 4.13). An agent's main session talks with people; work that
@@ -57,8 +58,13 @@ export interface LineDeps {
    * with the task for the console (docs/spec.md 4.13 "任务详情"). Default: the store.
    */
   readonly onAction?: (taskId: string, action: { at: number; tool: string; detail: string }) => void;
-  /** Progress inside a line's turn, for live replies opened on its follow-up messages. */
-  readonly onActivity?: (taskId: string, kind: "thinking" | "tool", detail?: string) => void;
+  /**
+   * Progress inside a line's turn, for live replies opened for its work: a tool call's name and what
+   * it works on, with the line's secrets already taken out.
+   */
+  readonly onActivity?: (taskId: string, kind: "thinking" | "tool", detail?: string, subject?: ToolSubject) => void;
+  /** A tool call got its input late (`input`) or finished (`end`), for live replies. */
+  readonly onStep?: (taskId: string, phase: "input" | "end", tool: string, subject?: ToolSubject) => void;
   /** A line finished, failed, or was stopped: settle any live replies still open for it. */
   readonly onSettled?: (taskId: string, outcome: "unanswered" | "failed" | "stopped") => void;
   readonly log?: (line: string) => void;
@@ -410,6 +416,7 @@ export class Lines {
     const secrets = [...Object.values(base), ...Object.values(own), mine.MINGLE_TOKEN ?? ""].sort(
       (x, y) => y.length - x.length,
     );
+    const subject = (input?: string) => (input ? toolSubject(input, (text) => redact(text, secrets)) : undefined);
     const events = {
       onTurnStarted: () => {
         if (gen !== line.generation) return;
@@ -417,13 +424,18 @@ export class Lines {
         line.acted = false;
         this.unwatch(line);
       },
-      onActivity: (kind: "thinking" | "tool", detail?: string) => {
+      onActivity: (kind: "thinking" | "tool", detail?: string, input?: string) => {
         if (gen !== line.generation) return;
         line.live = { kind, ...(kind === "tool" && detail ? { tool: detail } : {}), at: Date.now() };
-        this.deps.onActivity?.(task.id, kind, detail);
+        this.deps.onActivity?.(task.id, kind, detail, subject(input));
+      },
+      onToolInput: (tool: string, input: string) => {
+        if (gen !== line.generation) return;
+        this.deps.onStep?.(task.id, "input", tool, subject(input));
       },
       onAction: (tool: string, input?: string) => {
         if (gen !== line.generation) return;
+        this.deps.onStep?.(task.id, "end", tool, subject(input));
         line.live = undefined;
         line.acted = true;
         const action = { at: Date.now(), tool, detail: actionDetail(input, (text) => redact(text, secrets)) };

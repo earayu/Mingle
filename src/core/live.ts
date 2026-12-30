@@ -20,6 +20,10 @@ const CHINESE: readonly Platform[] = ["wechat", "wecom", "feishu", "dingtalk", "
 const RENDER_EVERY_MS = 1000;
 const TICK_MS = 5000;
 const MAX_STEPS = 4;
+/** A step still running after this long says how long it has taken. */
+const SLOW_STEP_MS = 120_000;
+/** Characters of a task's title in its card's header. */
+const TITLE_CHARS = 24;
 /** Below this many seconds the progress line shows no elapsed time. */
 const SHOW_TIME_AFTER_S = 3;
 
@@ -29,6 +33,12 @@ const TEXT = {
   zh: {
     thinking: "正在思考",
     working: "正在处理",
+    stepsDone: (n: number) => `已完成 ${n} 步`,
+    progress: "进展：",
+    slowStep: (m: number) => `（当前步骤已耗时 ${m} 分钟…）`,
+    waitingReply: "等待你回复",
+    needsFromYou: "需要确认：",
+    stalled: "没做完就停下了，回复这条消息我会接着做。",
     seconds: (n: number) => `${n} 秒`,
     minutes: (m: number, s: number) => `${m} 分 ${s} 秒`,
     answeredBelow: "已回复，见下方消息。",
@@ -76,6 +86,12 @@ const TEXT = {
   en: {
     thinking: "Thinking",
     working: "Working",
+    stepsDone: (n: number) => `${n} ${n === 1 ? "step" : "steps"}`,
+    progress: "Progress: ",
+    slowStep: (m: number) => ` (${m}m on this step…)`,
+    waitingReply: "Waiting for your reply",
+    needsFromYou: "Needs from you: ",
+    stalled: "Stopped before finishing. Reply here and I'll pick it up.",
     seconds: (n: number) => `${n}s`,
     minutes: (m: number, s: number) => `${m}m ${s}s`,
     answeredBelow: "Answered below.",
@@ -246,6 +262,12 @@ function cardKey(agentId: string, chatPlatformId: string, platformId: string): s
 /** A note sent as its own message at most this often per chat, so a burst of failures is one note. */
 const NOTE_EVERY_MS = 60_000;
 
+function flatTitle(title: string): string {
+  const one = title.replace(/[*`_]/g, "").replace(/\s+/g, " ").trim();
+  const chars = [...one];
+  return chars.length > TITLE_CHARS ? `${chars.slice(0, TITLE_CHARS - 1).join("")}…` : one;
+}
+
 /** A harness tool name in plain words. Names differ per harness (Bash, shell, exec_command…). */
 export function stepKind(tool: string): StepKind {
   const name = tool.toLowerCase();
@@ -259,6 +281,167 @@ export function stepKind(tool: string): StepKind {
   return "other";
 }
 
+/**
+ * What a tool call works on, read out of its input with secrets already taken out (the caller knows
+ * the session's variables; `toolSubject`'s `clean`). Nothing here is shown as it is: `stepTarget`
+ * cuts it down to what the chat may see.
+ */
+export interface ToolSubject {
+  readonly path?: string;
+  readonly url?: string;
+  readonly command?: string;
+  readonly pattern?: string;
+}
+
+const PATH_KEYS = ["file_path", "path", "notebook_path", "filePath", "filename", "file"];
+const COMMAND_KEYS = ["command", "cmd"];
+const PATTERN_KEYS = ["pattern", "query", "glob", "regex"];
+/** Characters a step's target keeps in the card. */
+const TARGET_CHARS = 40;
+
+/**
+ * The parts of a tool call's input a progress card can name. `clean` runs on the raw input and on
+ * each value read out of its JSON (where quotes and line breaks are escaped), so a secret is taken
+ * out in either form.
+ */
+export function toolSubject(input: string | undefined, clean: (text: string) => string = (t) => t): ToolSubject {
+  const raw = clean(input?.trim() ?? "");
+  if (!raw) return {};
+  const text = (value: unknown): string | undefined => {
+    if (typeof value === "string" && value.trim()) return clean(value.trim());
+    if (Array.isArray(value) && value.every((v) => typeof v === "string") && value.length)
+      return clean(value.join(" "));
+    return undefined;
+  };
+  if (raw.startsWith("{")) {
+    try {
+      const value = JSON.parse(raw) as Record<string, unknown>;
+      const pick = (keys: readonly string[]) => keys.map((k) => text(value[k])).find(Boolean);
+      const path = pick(PATH_KEYS);
+      const url = text(value.url);
+      const command = pick(COMMAND_KEYS);
+      const pattern = pick(PATTERN_KEYS);
+      // A patch names its files inside: `*** Update File: src/a.ts`.
+      const patched =
+        path ??
+        text(value.input)
+          ?.match(/\*\*\* (?:Update|Add|Delete) File: ([^\n]+)/)?.[1]
+          ?.trim() ??
+        undefined;
+      return {
+        ...(patched ? { path: patched } : {}),
+        ...(url ? { url } : {}),
+        ...(command ? { command } : {}),
+        ...(pattern ? { pattern } : {}),
+      };
+    } catch {
+      // Not JSON after all: the text as it came.
+    }
+  }
+  const patched = raw.match(/\*\*\* (?:Update|Add|Delete) File: ([^\n]+)/)?.[1]?.trim();
+  if (patched) return { path: patched };
+  if (/^https?:\/\//i.test(raw)) return { url: raw };
+  return { command: raw };
+}
+
+/** The last part of a path, Unix or Windows: never the folders above it. */
+export function baseName(path: string): string {
+  const trimmed = path.trim().replace(/[\\/]+$/, "");
+  const parts = trimmed.split(/[\\/]/);
+  return parts.at(-1) ?? "";
+}
+
+function hostName(url: string): string {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return "";
+  }
+}
+
+/** One line, no backticks (the target sits in a code span), at most `TARGET_CHARS`. */
+function flat(text: string): string {
+  const one = text.replace(/`/g, "'").replace(/\s+/g, " ").trim();
+  const chars = [...one];
+  return chars.length > TARGET_CHARS ? `${chars.slice(0, TARGET_CHARS - 1).join("")}…` : one;
+}
+
+const SHELL_WRAPPERS = new Set(["bash", "sh", "zsh", "dash", "fish", "pwsh", "powershell", "cmd", "cmd.exe"]);
+const PREFIXES = new Set(["sudo", "env", "time", "nohup", "exec", "command", "nice"]);
+const SETUP = /^(cd|pushd|popd|export|set|source|\.|unset|true|:)$/;
+
+/**
+ * A command line's working part: out of a shell wrapper (`bash -lc '…'`), past `cd …&&` and the
+ * like, without leading `FOO=bar` assignments or redirections. Returned as words.
+ */
+function commandWords(command: string): string[] {
+  let text = command.trim();
+  for (let i = 0; i < 3; i++) {
+    const wrapped = text.match(/^(?:\S*[\\/])?(\S+)\s+(?:-\w+\s+)*-\w*c\s+(['"])([\s\S]*)\2\s*$/);
+    if (!wrapped || !SHELL_WRAPPERS.has((wrapped[1] ?? "").toLowerCase())) break;
+    text = wrapped[3] ?? "";
+  }
+  const segments = text.split(/&&|\|\||;|\n|\|/);
+  for (const segment of segments) {
+    const words = segment
+      .replace(/\d*[<>]+&?\s*\S*/g, " ")
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean);
+    while (words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0] as string)) words.shift();
+    while (words.length && PREFIXES.has(words[0] as string)) words.shift();
+    if (!words.length || SETUP.test(words[0] as string)) continue;
+    return words;
+  }
+  return [];
+}
+
+/** A path-like word as its last part, so a command never shows the folders on this computer. */
+function shortWord(word: string): string {
+  const bare = word.replace(/^['"]|['"]$/g, "");
+  if (/[\\/]/.test(bare) && !/^https?:\/\//i.test(bare)) return baseName(bare) || bare;
+  if (/^https?:\/\//i.test(bare)) return hostName(bare) || bare;
+  return bare;
+}
+
+/**
+ * What a step works on, as far as this chat may see it (docs/spec.md 4.3 "实时回复"): a file's name,
+ * a site's host, and only in the owner's own direct chat the command or search itself; elsewhere a
+ * command is just its program. Undefined when there is nothing safe to show.
+ */
+export function stepTarget(kind: StepKind, subject: ToolSubject | undefined, ownerDm: boolean): string | undefined {
+  if (!subject) return undefined;
+  const out = (text: string | undefined) => {
+    const done = text ? flat(text) : "";
+    return done || undefined;
+  };
+  switch (kind) {
+    case "read":
+    case "edit":
+      return out(subject.path ? baseName(subject.path) : undefined);
+    case "web":
+      return out(subject.url ? hostName(subject.url) : undefined);
+    case "search":
+      if (ownerDm && subject.pattern) return out(subject.pattern);
+      return out(subject.path ? baseName(subject.path) : undefined);
+    case "command": {
+      const words = subject.command ? commandWords(subject.command) : [];
+      if (!words.length) return undefined;
+      const program = baseName(words[0] as string);
+      if (!ownerDm) return /^[A-Za-z0-9._+-]+$/.test(program) ? out(program) : undefined;
+      return out([program, ...words.slice(1).map(shortWord)].join(" "));
+    }
+    default:
+      return undefined;
+  }
+}
+
+interface Step {
+  kind: StepKind;
+  target?: string;
+  count: number;
+}
+
 interface Entry {
   readonly agentId: string;
   /** Matches activity() calls: the agentId for the main session, or a line-specific key. */
@@ -268,9 +451,22 @@ interface Entry {
   readonly connection: ChannelConnection;
   readonly lang: Lang;
   readonly startedAt: number;
+  /** Shown in the owner's own direct chat: commands and searches may be named there. */
+  readonly ownerDm: boolean;
+  /** A background task's own card: its title leads the header. */
+  readonly title?: string;
   live: Promise<LiveReply | undefined>;
   working: boolean;
-  steps: { kind: StepKind; count: number }[];
+  steps: Step[];
+  /** Tool calls finished, and started (one more while a step runs). */
+  done: number;
+  started: number;
+  /** When the latest step began; a step still running after `SLOW_STEP_MS` says so. */
+  lastStepAt: number;
+  /** What the line said about how far it is (`task status`). */
+  progress?: string | undefined;
+  /** What the line waits for (`task wait`): the clock stops and the card asks for the answer. */
+  waitingFor?: string | undefined;
   lastRender: number;
   pending: NodeJS.Timeout | undefined;
   tick: NodeJS.Timeout | undefined;
@@ -309,6 +505,12 @@ export class LiveReplies {
     groupProgress?: boolean;
     senderId: string;
     connection: ChannelConnection;
+    /** The message came from the agent's owner in a direct chat. */
+    ownerDm?: boolean;
+    /** A background task's own card (docs/spec.md 4.13): its title in the header. */
+    title?: string;
+    /** What the line already said about how far it is, before its card opened. */
+    progress?: string | null;
   }): void {
     const { connection, chat } = input;
     void connection.react(chat, input.platformMessageId, "processing").catch(() => {});
@@ -321,9 +523,15 @@ export class LiveReplies {
       connection,
       lang,
       startedAt: this.now(),
+      ownerDm: input.ownerDm ?? false,
+      ...(input.title ? { title: input.title } : {}),
+      ...(input.progress ? { progress: input.progress } : {}),
       live: Promise.resolve(undefined),
       working: false,
       steps: [],
+      done: 0,
+      started: 0,
+      lastStepAt: 0,
       lastRender: 0,
       pending: undefined,
       tick: undefined,
@@ -348,26 +556,96 @@ export class LiveReplies {
           else if (live.platformId) this.keepCard(input.agentId, chat.platformId, live.platformId, input.messageId);
           return live;
         });
-      // Keep the elapsed time moving even while nothing else happens.
-      entry.tick = setInterval(() => this.schedule(entry), TICK_MS);
-      entry.tick.unref?.();
+      this.startTick(entry);
     }
     this.entries.set(input.messageId, entry);
   }
 
-  /** Progress from a harness session. Applies to every open reply in that session's scope. */
-  activity(scope: string, kind: "thinking" | "tool", tool?: string): void {
-    for (const entry of this.entries.values()) {
-      if (entry.scope !== scope || entry.closed) continue;
+  /** Keep the elapsed time moving even while nothing else happens. */
+  private startTick(entry: Entry): void {
+    clearInterval(entry.tick);
+    entry.tick = setInterval(() => this.schedule(entry), TICK_MS);
+    entry.tick.unref?.();
+  }
+
+  /**
+   * Progress from a harness session. Applies to every open reply in that session's scope. A tool
+   * call starts a step; `subject` is what it works on, with secrets already taken out.
+   */
+  activity(scope: string, kind: "thinking" | "tool", tool?: string, subject?: ToolSubject): void {
+    for (const entry of this.inScope(scope)) {
       if (kind === "tool") {
         entry.working = true;
+        entry.started++;
+        entry.lastStepAt = this.now();
+        // Working again after `task wait`: the clock runs again.
+        if (entry.waitingFor !== undefined) {
+          entry.waitingFor = undefined;
+          this.startTick(entry);
+        }
         const step = stepKind(tool ?? "");
-        const last = entry.steps.at(-1);
-        if (last?.kind === step) last.count++;
-        else entry.steps.push({ kind: step, count: 1 });
+        this.addStep(entry, { kind: step, count: 1 }, stepTarget(step, subject, entry.ownerDm));
       }
       this.schedule(entry);
     }
+  }
+
+  /**
+   * More about a step: its input arrived after it started (`input`), or it finished (`end`). Either
+   * can name what the latest step of that kind works on, if it had no name yet.
+   */
+  step(scope: string, phase: "input" | "end", tool: string, subject?: ToolSubject): void {
+    for (const entry of this.inScope(scope)) {
+      if (phase === "end") entry.done = Math.min(entry.started, entry.done + 1);
+      const kind = stepKind(tool);
+      const last = entry.steps.at(-1);
+      const target = stepTarget(kind, subject, entry.ownerDm);
+      if (last && last.kind === kind && last.target === undefined && target && last.count === 1) {
+        entry.steps.pop();
+        this.addStep(entry, last, target);
+      }
+      this.schedule(entry);
+    }
+  }
+
+  /** The line said how far it is (`task status`): shown under the header of its open cards. */
+  progress(scope: string, text: string): void {
+    const line = text.replace(/\s+/g, " ").trim();
+    if (!line) return;
+    for (const entry of this.inScope(scope)) {
+      entry.progress = line;
+      this.schedule(entry);
+    }
+  }
+
+  /**
+   * The line waits for an answer (`task wait`): its open cards stop the clock and say what it needs.
+   * Settled later with `settle(id, "asked")`, which leaves the card as it is now.
+   */
+  wait(scope: string, waitingFor: string): void {
+    const text = waitingFor.replace(/\s+/g, " ").trim();
+    if (!text) return;
+    for (const entry of this.inScope(scope)) {
+      entry.waitingFor = text;
+      clearInterval(entry.tick);
+      this.schedule(entry);
+    }
+  }
+
+  private inScope(scope: string): Entry[] {
+    return [...this.entries.values()].filter((e) => e.scope === scope && !e.closed);
+  }
+
+  /** A step joins the one before only when it does the same thing to the same target. */
+  private addStep(entry: Entry, step: Step, target: string | undefined): void {
+    const last = entry.steps.at(-1);
+    if (last && last.kind === step.kind && last.target === target) {
+      last.count += step.count;
+      return;
+    }
+    entry.steps.push({ ...step, ...(target ? { target } : {}) });
+    // Only the latest few are shown; older ones are gone from the card anyway.
+    if (entry.steps.length > MAX_STEPS * 4) entry.steps.splice(0, entry.steps.length - MAX_STEPS);
   }
 
   /**
@@ -400,7 +678,7 @@ export class LiveReplies {
    */
   settle(
     messageId: string,
-    outcome: "answered" | "unanswered" | "stopped" | "paused" | "failed" | "waiting",
+    outcome: "answered" | "unanswered" | "stopped" | "paused" | "failed" | "waiting" | "asked" | "stalled",
     why?: FailureNote,
   ): void {
     const entry = this.entries.get(messageId);
@@ -409,22 +687,27 @@ export class LiveReplies {
     const reaction: ReactionState = outcome === "answered" ? "done" : outcome === "failed" ? "error" : "none";
     void entry.connection.react(entry.chat, entry.platformMessageId, reaction).catch(() => {});
     const t = TEXT[entry.lang];
+    // A line that asked and waits (`task wait`) leaves the card as it froze: what it needs, no clock.
+    const asked = outcome === "asked" && entry.waitingFor !== undefined;
     const note =
-      outcome === "answered"
-        ? t.answeredBelow
-        : outcome === "unanswered"
-          ? t.unanswered
-          : outcome === "stopped"
-            ? t.stopped
-            : outcome === "paused"
-              ? t.paused
-              : outcome === "waiting" && why
-                ? waitingText(entry.lang, why, this.now())
-                : failureText(entry.lang, why, this.now());
+      outcome === "stalled" || (outcome === "asked" && !asked)
+        ? t.stalled
+        : outcome === "answered"
+          ? t.answeredBelow
+          : outcome === "unanswered"
+            ? t.unanswered
+            : outcome === "stopped"
+              ? t.stopped
+              : outcome === "paused"
+                ? t.paused
+                : outcome === "waiting" && why
+                  ? waitingText(entry.lang, why, this.now())
+                  : failureText(entry.lang, why, this.now());
     void Promise.resolve(entry.inFlight)
       .then(() => entry.live)
       .then(async (live) => {
-        const result = live ? await live.finish(`*${note}*`).catch(() => undefined) : undefined;
+        const body = asked ? this.render(entry) : `*${note}*`;
+        const result = live ? await live.finish(body).catch(() => undefined) : undefined;
         // No live reply, or it could not be finished (QQ's stream window, a refused frame):
         // a failure still reaches the person, as its own message.
         // A message left waiting is told the same way: the person should not send it again.
@@ -461,6 +744,12 @@ export class LiveReplies {
       if (oldest === undefined) break;
       this.cards.delete(oldest);
     }
+  }
+
+  /** Whether a live reply for this message is still open. */
+  isOpen(messageId: string): boolean {
+    const entry = this.entries.get(messageId);
+    return Boolean(entry && !entry.closed);
   }
 
   /** Open replies of an agent, e.g. to settle them all when its turn fails. */
@@ -518,26 +807,44 @@ export class LiveReplies {
     await live.finish(`*${TEXT[entry.lang].continuing}*`);
   }
 
-  /** The progress shown while the agent works. */
-  render(entry: Pick<Entry, "lang" | "startedAt" | "working" | "steps">): string {
+  /** The progress shown while the agent works, or, once its line waits for an answer, what it needs. */
+  render(
+    entry: Pick<Entry, "lang" | "startedAt" | "working" | "steps"> &
+      Partial<Pick<Entry, "done" | "started" | "lastStepAt" | "progress" | "waitingFor" | "title">>,
+  ): string {
     const t = TEXT[entry.lang];
+    const done = entry.done ?? 0;
+    const count = done > 0 ? ` · ${t.stepsDone(done)}` : "";
+    const lines: string[] = [];
+    if (entry.waitingFor !== undefined) {
+      // The clock stops: nothing happens until someone answers.
+      lines.push(`**${t.waitingReply}**${count}`, "", `${t.needsFromYou}${entry.waitingFor}`);
+      return lines.join("\n");
+    }
     const elapsed = Math.max(0, Math.round((this.now() - entry.startedAt) / 1000));
-    const label = entry.working ? t.working : t.thinking;
+    const base = entry.working ? t.working : t.thinking;
+    const title = entry.title ? flatTitle(entry.title) : "";
+    const label = title ? `${base}${entry.lang === "zh" ? "：" : ": "}${title}` : base;
     // The first frame goes out at once; "· 0 s" there says nothing, and on a platform that
     // keeps showing it, it reads as stuck. The time appears once there is some to show.
-    const lines = [
+    lines.push(
       elapsed < SHOW_TIME_AFTER_S
-        ? `**${label}…**`
-        : `**${label}** · ${elapsed < 60 ? t.seconds(elapsed) : t.minutes(Math.floor(elapsed / 60), elapsed % 60)}`,
-    ];
+        ? `**${label}…**${count}`
+        : `**${label}** · ${elapsed < 60 ? t.seconds(elapsed) : t.minutes(Math.floor(elapsed / 60), elapsed % 60)}${count}`,
+    );
+    if (entry.progress) lines.push("", `${t.progress}${entry.progress}`);
     const recent = entry.steps.slice(-MAX_STEPS);
     if (recent.length > 0) {
       lines.push("");
+      // One step still running this long says so, so a slow command does not read as a stuck card.
+      const running = (entry.started ?? 0) > done;
+      const slowFor = running && entry.lastStepAt ? this.now() - entry.lastStepAt : 0;
       // A Markdown list: Feishu renders real bullets, Telegram shows "- ". The current step ends in "…".
       recent.forEach((step, i) => {
         const current = i === recent.length - 1;
-        const label = `${t.steps[step.kind]}${step.count > 1 ? ` ×${step.count}` : ""}`;
-        lines.push(`- ${label}${current ? "…" : ""}`);
+        const what = `${t.steps[step.kind]}${step.target ? ` · \`${step.target}\`` : ""}${step.count > 1 ? ` ×${step.count}` : ""}`;
+        const tail = !current ? "" : slowFor >= SLOW_STEP_MS ? t.slowStep(Math.floor(slowFor / 60_000)) : "…";
+        lines.push(`- ${what}${tail}`);
       });
     }
     return lines.join("\n");

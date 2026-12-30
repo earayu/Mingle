@@ -13,6 +13,8 @@ import {
 } from "./cold.ts";
 import { chatNoteLine, formatHandoff, renderMessage } from "./format.ts";
 import { MEMORY_LIMIT, memoryHint, memoryHintDue, memorySize, readRole, tidyDue, tidyText } from "./home.ts";
+import { redact } from "./lines.ts";
+import { type ToolSubject, toolSubject } from "./live.ts";
 import { renderManual } from "./manual.ts";
 
 export interface RuntimeDeps {
@@ -28,8 +30,13 @@ export interface RuntimeDeps {
    * Undefined when it has none, so opening then takes no extra turn of the event loop.
    */
   readonly agentEnv?: () => Promise<Readonly<Record<string, string>>> | undefined;
-  /** Progress inside a turn, for live replies. */
-  readonly onActivity?: (kind: "thinking" | "tool", detail?: string) => void;
+  /**
+   * Progress inside a turn, for live replies: a tool call's name and what it works on, with the
+   * session's secrets already taken out.
+   */
+  readonly onActivity?: (kind: "thinking" | "tool", detail?: string, subject?: ToolSubject) => void;
+  /** A tool call got its input late (`input`) or finished (`end`), for live replies. */
+  readonly onStep?: (phase: "input" | "end", tool: string, subject?: ToolSubject) => void;
   /** Messages that will not be answered: given up on after the nudge, or lost to a failed turn. */
   readonly onSettled?: (
     messageIds: readonly string[],
@@ -939,6 +946,15 @@ export class AgentRuntime {
     }
     const changed = this.sessionSignIn !== key;
     this.sessionSignIn = key;
+    // What a step shows in a chat never carries a value of the session's variables: the agent's own,
+    // the proxy (it can carry a password) and its token. Longest first, so one inside another goes whole.
+    const mine = this.deps.env();
+    const secrets = [
+      ...Object.values(this.deps.baseEnv?.() ?? {}),
+      ...Object.values(own),
+      mine.MINGLE_TOKEN ?? "",
+    ].sort((x, y) => y.length - x.length);
+    const subject = (input?: string) => (input ? toolSubject(input, (text) => redact(text, secrets)) : undefined);
     this.deps.onSession(key, changed);
     const session = await this.deps.harness.open(
       {
@@ -1011,14 +1027,19 @@ export class AgentRuntime {
             this.afterTurn(outcome.kind === "completed");
           }
         },
-        onActivity: (kind, detail) => {
+        onActivity: (kind, detail, input) => {
           if (this.disposed || gen !== this.generation) return;
           this.lastProgress = this.now();
           this.setStatus(kind === "tool" ? "working" : "thinking", detail ?? null);
-          this.deps.onActivity?.(kind, detail);
+          this.deps.onActivity?.(kind, detail, subject(input));
+        },
+        onToolInput: (tool, input) => {
+          if (this.disposed || gen !== this.generation) return;
+          this.deps.onStep?.("input", tool, subject(input));
         },
         onAction: (tool, input) => {
           if (this.disposed || gen !== this.generation) return;
+          this.deps.onStep?.("end", tool, subject(input));
           this.lastProgress = this.now();
           this.actions.push({ at: this.now(), text: describeAction(tool, input) });
           if (this.actions.length > RECENT_ACTIONS) this.actions.splice(0, this.actions.length - RECENT_ACTIONS);

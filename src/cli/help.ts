@@ -144,7 +144,7 @@ const GROUPS: Record<string, string> = {
                                            --chat when no message asked for it (a reminder): it reports
                                            in that chat
   mingle task tell <task> [--from <msg>]   pass a message, or a note on standard input, on to that work
-  mingle task status "<one line>"          (the work's own session) say how far it is, for the console
+  mingle task status "<one line>"          (the work's own session) say how far it is, for the console and its progress card
   mingle task wait "<one line>"            (the work's own session) you asked someone and cannot go on
                                            without their answer: say who and what, then end your turn
   mingle task done <task>                  (the work's own session) finish; the summary on standard input
