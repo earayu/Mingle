@@ -129,6 +129,14 @@ const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp", ".bm
 
 /** How many of a group's latest messages to read when the bot joins: one page of Feishu's list. */
 const HISTORY_LIMIT = 50;
+/**
+ * How many of a chat's latest messages to read the first time it speaks after the connection
+ * opens or comes back: what was sent while Mingle was away (a file dropped into a direct chat just
+ * before the question about it) arrives as background instead of never.
+ */
+const CATCH_UP_LIMIT = 20;
+/** How many message IDs a connection remembers having handed over or sent. */
+const KNOWN_LIMIT = 5000;
 
 /** How long a read of the app's granted scopes stays fresh. */
 const SCOPES_TTL_MS = 15_000;
@@ -407,31 +415,155 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
         return meta;
       };
 
+      /** Message IDs handed to the core or sent by the bot in this run: a reply to one needs no lookup. */
+      const known = new Set<string>();
+      const remember = (id: string | undefined) => {
+        if (!id) return;
+        known.delete(id);
+        known.add(id);
+        if (known.size > KNOWN_LIMIT) known.delete(known.values().next().value as string);
+      };
+      /** Chats whose latest messages were read since the connection last opened. */
+      const caughtUp = new Set<string>();
+      /**
+       * One chat's messages are handled one at a time, in the order Feishu delivered them: the SDK's
+       * own per-chat queue is off (it merges a burst into one message under the last one's ID), and
+       * what is read from history has to reach the core before the message that made it read.
+       */
+      const chatWork = new Map<string, Promise<void>>();
+      const inChat = (chatId: string, work: () => Promise<void>): Promise<void> => {
+        const run = (chatWork.get(chatId) ?? Promise.resolve()).then(work).catch(() => {});
+        chatWork.set(chatId, run);
+        void run.then(() => {
+          if (chatWork.get(chatId) === run) chatWork.delete(chatId);
+        });
+        return run;
+      };
+
+      /**
+       * A normalized message as Mingle reads it: a card's text read again where the SDK could not,
+       * and a forwarded chat record with every file and image in it (the SDK reports none) and its
+       * cards' text.
+       */
+      const build = async (
+        instance: LarkChannelLike,
+        message: lark.NormalizedMessage,
+        isBot: boolean,
+        name: string | undefined,
+      ): Promise<InboundMessage | undefined> => {
+        const raw = message.raw as lark.RawMessageEvent | undefined;
+        let resolved = message;
+        let forwardedFiles: InboundAttachment[] = [];
+        if (isUnparsedInteractive(resolved, raw) && !extractInteractiveText(raw?.message?.content ?? "")) {
+          const fetched = await instance.rawClient.im.v1.message
+            .get({ path: { message_id: message.messageId } })
+            .then((r) => r.data?.items?.[0]?.body?.content)
+            .catch(() => undefined);
+          const text = fetched ? extractInteractiveText(fetched) : undefined;
+          if (text) resolved = { ...resolved, content: text };
+        }
+        if ((raw?.message?.message_type ?? message.rawContentType) === "merge_forward" && raw) {
+          const items = await instance.rawClient.im.v1.message
+            .get({ path: { message_id: message.messageId } })
+            .then((r) => r.data?.items ?? [])
+            .catch(() => [] as ListedMessage[]);
+          if (items.length) {
+            const again = await lark
+              .normalize(raw, {
+                botIdentity: instance.botIdentity ?? { openId: bot.id, name: bot.name },
+                stripBotMentions: true,
+                fetchSubMessages: async () => readableForwarded(items) as lark.ApiMessageItem[],
+              })
+              .catch(() => undefined);
+            if (again) resolved = { ...resolved, content: again.content };
+            forwardedFiles = forwardedAttachments(items, message.messageId);
+          }
+        }
+        return toInbound(resolved, bot, name, isBot, forwardedFiles);
+      };
+
+      /** A message read through the API (history, or one a message quotes), as the core takes it. */
+      const fromList = async (
+        instance: LarkChannelLike,
+        item: ListedMessage,
+        chatId: string,
+        chatType: "p2p" | "group",
+        name: string | undefined,
+      ): Promise<InboundMessage | undefined> => {
+        remember(item.message_id);
+        // The list names an app sender by its app ID, not the open_id live events use: skip our own.
+        if (item.sender?.sender_type === "app" && item.sender.id === credentials.appId) return undefined;
+        const raw = rawEvent(item, chatId, chatType);
+        if (!raw) return undefined;
+        const botIdentity = instance.botIdentity ?? { openId: bot.id, name: bot.name };
+        const normalized = await lark.normalize(raw, { botIdentity, stripBotMentions: true });
+        const app = item.sender?.sender_type === "app";
+        const senderName = app ? undefined : await userName(normalized.senderId);
+        return build(instance, { ...normalized, raw, ...(senderName ? { senderName } : {}) }, app, name);
+      };
+
+      /** A chat's latest messages, oldest first. Throws without permission to read them. */
+      const latest = async (instance: LarkChannelLike, chatId: string, size: number): Promise<ListedMessage[]> => {
+        const response = await instance.rawClient.im.v1.message.list({
+          params: { container_id_type: "chat", container_id: chatId, sort_type: "ByCreateTimeDesc", page_size: size },
+        });
+        return [...(response.data?.items ?? [])].reverse();
+      };
+
       /** The group's latest messages, kept as background. Needs every-group-message access; without it, nothing. */
       const readEarlier = async (instance: LarkChannelLike, chatId: string, name: string | undefined) => {
+        caughtUp.add(chatId);
         try {
-          const response = await instance.rawClient.im.v1.message.list({
-            params: {
-              container_id_type: "chat",
-              container_id: chatId,
-              sort_type: "ByCreateTimeDesc",
-              page_size: HISTORY_LIMIT,
-            },
-          });
-          const botIdentity = instance.botIdentity ?? { openId: bot.id, name: bot.name };
-          for (const item of [...(response.data?.items ?? [])].reverse()) {
-            // The list names an app sender by its app ID, not the open_id live events use: skip our own.
-            if (item.sender?.sender_type === "app" && item.sender.id === credentials.appId) continue;
-            const raw = rawEvent(item, chatId);
-            if (!raw) continue;
-            const normalized = await lark.normalize(raw, { botIdentity, stripBotMentions: true });
-            const app = item.sender?.sender_type === "app";
-            const senderName = app ? undefined : await userName(normalized.senderId);
-            const inbound = toInbound({ ...normalized, raw, ...(senderName ? { senderName } : {}) }, bot, name, app);
+          for (const item of await latest(instance, chatId, HISTORY_LIMIT)) {
+            const inbound = await fromList(instance, item, chatId, "group", name);
             if (inbound) events.onMessage({ ...inbound, earlier: true });
           }
         } catch {
           // Not allowed to read the group's messages, or offline: the bot starts from now.
+        }
+      };
+
+      /**
+       * The first message from a chat since the connection opened or came back: what was said there
+       * just before, which no event brought (sent while Mingle was starting or reconnecting), arrives
+       * first as background. Messages the core already has are skipped by their IDs there.
+       */
+      const catchUp = async (instance: LarkChannelLike, message: lark.NormalizedMessage, name: string | undefined) => {
+        if (caughtUp.has(message.chatId)) return;
+        caughtUp.add(message.chatId);
+        const chatType = message.chatType === "p2p" ? "p2p" : "group";
+        try {
+          for (const item of await latest(instance, message.chatId, CATCH_UP_LIMIT)) {
+            if (!item.message_id || known.has(item.message_id)) continue;
+            // Sent after this one: it comes as an event of its own.
+            if (message.createTime && Number(item.create_time ?? 0) > message.createTime) continue;
+            const inbound = await fromList(instance, item, message.chatId, chatType, name);
+            if (inbound) events.onMessage({ ...inbound, earlier: true });
+          }
+        } catch {
+          // Not allowed to read this chat's messages, or offline: the message comes on its own.
+        }
+      };
+
+      /**
+       * The message this one quotes, when this run has not seen it (sent before Mingle connected):
+       * read it and hand it over first, files and all, so the quote points at something the agent
+       * can read and download.
+       */
+      const quoted = async (instance: LarkChannelLike, message: lark.NormalizedMessage, name: string | undefined) => {
+        const parentId = message.replyToMessageId;
+        if (!parentId || known.has(parentId)) return;
+        remember(parentId);
+        try {
+          const response = await instance.rawClient.im.v1.message.get({ path: { message_id: parentId } });
+          const items = response.data?.items ?? [];
+          const item = items.find((i) => i.message_id === parentId) ?? items[0];
+          if (!item) return;
+          const chatType = message.chatType === "p2p" ? "p2p" : "group";
+          const inbound = await fromList(instance, item, message.chatId, chatType, name);
+          if (inbound) events.onMessage({ ...inbound, earlier: true });
+        } catch {
+          // Deleted, not readable, or offline: the reply goes on without it.
         }
       };
 
@@ -446,7 +578,11 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
           // Mingle does its own batching and access rules. Group messages that do not @ the bot still
           // come through: the core keeps them as background (docs/spec.md 4.2).
           policy: { dmMode: "open", requireMention: false, respondToMentionAll: true },
-          safety: { batch: { text: { delayMs: 0 }, media: { delayMs: 0 } } },
+          // The SDK's per-chat queue merges messages that arrive while one is being handled into one,
+          // under the last one's ID: a file and the text after it became one message whose file
+          // could not be downloaded. Off, every Feishu event is one message; the adapter keeps each
+          // chat's (and each document's comments') order itself (inChat) and the core does the batching.
+          safety: { batch: { text: { delayMs: 0 }, media: { delayMs: 0 } }, chatQueue: { enabled: false } },
           // The SDK's duplicate check falls back to one process-wide cache keyed by message ID. Two
           // bots in one group get the same message ID, so whichever finished first made the other
           // drop the message as already seen. Each connection keeps its own.
@@ -456,28 +592,20 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
           httpInstance: boundedHttp(lark.defaultHttpInstance as unknown as LarkHttp),
         });
         channel = instance;
-        instance.on("message", async (message) => {
-          const raw = message.raw as lark.RawMessageEvent | undefined;
-          const isBot = raw?.sender?.sender_type === "app";
-          // A contact lookup resolves only people; other bots stay unnamed.
-          const senderName = message.senderName ?? (isBot ? undefined : await userName(message.senderId));
-          let resolved = senderName ? { ...message, senderName } : message;
-          if (isUnparsedInteractive(resolved, raw) && !extractInteractiveText(raw?.message?.content ?? "")) {
-            const fetched = await instance.rawClient.im.v1.message
-              .get({ path: { message_id: message.messageId } })
-              .then((r) => r.data?.items?.[0]?.body?.content)
-              .catch(() => undefined);
-            const text = fetched ? extractInteractiveText(fetched) : undefined;
-            if (text) resolved = { ...resolved, content: text };
-          }
-          const inbound = toInbound(
-            resolved,
-            bot,
-            message.chatType === "group" ? await chatName(message.chatId) : undefined,
-            isBot,
-          );
-          if (inbound) events.onMessage(inbound);
-        });
+        instance.on("message", (message) =>
+          inChat(message.chatId, async () => {
+            const raw = message.raw as lark.RawMessageEvent | undefined;
+            const isBot = raw?.sender?.sender_type === "app";
+            remember(message.messageId);
+            const name = message.chatType === "group" ? await chatName(message.chatId) : undefined;
+            await catchUp(instance, message, name);
+            await quoted(instance, message, name);
+            // A contact lookup resolves only people; other bots stay unnamed.
+            const senderName = message.senderName ?? (isBot ? undefined : await userName(message.senderId));
+            const inbound = await build(instance, senderName ? { ...message, senderName } : message, isBot, name);
+            if (inbound) events.onMessage(inbound);
+          }),
+        );
         instance.on("botAdded", async (event) => {
           const name = await chatName(event.chatId);
           events.onMembership({
@@ -488,19 +616,26 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
           await readEarlier(instance, event.chatId, name);
         });
         // An @ in a document's comments, or a new reply in a thread the bot is part of (docs/spec.md 6.8).
-        instance.on("comment", async (event) => {
-          const inbound = await commentInbound({
-            event,
-            bot,
-            client: instance.rawClient,
-            shown,
-            name: userName,
-            meta: docMeta,
-          }).catch(() => undefined);
-          if (inbound) events.onMessage(inbound);
-        });
+        // With the SDK's queue off (above), one document's comments keep their order here.
+        instance.on("comment", (event) =>
+          inChat(`comment:${event.fileToken}`, async () => {
+            const inbound = await commentInbound({
+              event,
+              bot,
+              client: instance.rawClient,
+              shown,
+              name: userName,
+              meta: docMeta,
+            }).catch(() => undefined);
+            if (inbound) events.onMessage(inbound);
+          }),
+        );
         instance.on("reconnecting", () => events.onState({ kind: "reconnecting", attempt: 1 }));
-        instance.on("reconnected", () => events.onState({ kind: "connected" }));
+        instance.on("reconnected", () => {
+          // Whatever was said while the connection was down is read with each chat's next message.
+          caughtUp.clear();
+          events.onState({ kind: "connected" });
+        });
         await instance.connect();
         if (closed) {
           await instance.disconnect().catch(() => {});
@@ -629,6 +764,7 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
               last = textId = (
                 await channel.send(chatId, { markdown: postMentions(message.text, message.mentions) }, opts)
               ).messageId;
+            remember(textId);
             for (const file of message.files ?? []) {
               const source = await readFile(file.path);
               const name = file.name ?? basename(file.path);
@@ -636,6 +772,7 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
                 ? { image: { source } }
                 : { file: { source, fileName: name } };
               last = (await channel.send(chatId, input, opts)).messageId;
+              remember(last);
             }
             // Sent to a person by their open_id (openDirect): learn the direct chat's own ID.
             if (message.chat.platformId.startsWith("ou_")) {
@@ -679,6 +816,7 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
           // shows the agent at work. Elsewhere the card turns into the answer, so nothing is deleted.
           if (chat.kind !== "dm" && (await hasOtherBots(inGroupThread?.chat ?? chat.platformId))) return undefined;
           const card = await openCard(current.rawClient, options.replyTo, options.initial, Boolean(inGroupThread));
+          remember(card.messageId);
           const mention = options.mention ? `<at id=${options.mention}></at> ` : "";
           return {
             update: async (markdown) => {
@@ -757,6 +895,7 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
             data: { receive_id: userId, msg_type: "text", content: JSON.stringify({ text }) },
           });
           const chat = sent.data?.chat_id;
+          remember(sent.data?.message_id);
           return chat ? { chat, ...(sent.data?.message_id ? { platformId: sent.data.message_id } : {}) } : undefined;
         },
 
@@ -776,7 +915,11 @@ type ListedMessage = NonNullable<
 >[number];
 
 /** Exported for tests. */
-export function rawEvent(item: ListedMessage, chatId: string): lark.RawMessageEvent | undefined {
+export function rawEvent(
+  item: ListedMessage,
+  chatId: string,
+  chatType: "p2p" | "group" = "group",
+): lark.RawMessageEvent | undefined {
   if (item.deleted || !item.message_id || !item.msg_type || !item.sender?.id) return undefined;
   // System messages (someone joined, the name changed) are not part of the conversation.
   if (item.msg_type === "system") return undefined;
@@ -793,7 +936,7 @@ export function rawEvent(item: ListedMessage, chatId: string): lark.RawMessageEv
       ...(item.thread_id ? { thread_id: item.thread_id } : {}),
       ...(item.create_time ? { create_time: item.create_time } : {}),
       chat_id: item.chat_id ?? chatId,
-      chat_type: "group",
+      chat_type: chatType,
       message_type: item.msg_type,
       content: item.body?.content ?? "",
       mentions: (item.mentions ?? []).map((m) => ({ key: m.key, id: { open_id: m.id }, name: m.name })),
@@ -934,12 +1077,186 @@ function visitCardNode(node: unknown, out: string[]): void {
   if (obj.body) visitCardNode(obj.body, out);
 }
 
-/** Map a normalized Feishu message to Mingle's shape. Exported for tests. */
+/** A file or image a message carries, by its key. */
+interface Resource {
+  readonly type: string;
+  readonly fileKey: string;
+  readonly fileName?: string | undefined;
+}
+
+/** The paragraphs of a post's JSON, whether or not it is wrapped in a locale (`{ zh_cn: { … } }`). */
+function postParagraphs(content: string): unknown[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    return [];
+  }
+  if (!parsed || typeof parsed !== "object") return [];
+  const body = parsed as Record<string, unknown>;
+  if (Array.isArray(body.content)) return body.content;
+  for (const value of Object.values(body)) {
+    const content = (value as { content?: unknown } | null)?.content;
+    if (Array.isArray(content)) return content;
+  }
+  return [];
+}
+
+/**
+ * Every file and image in a post, with the names the SDK drops, and the text for the elements it
+ * renders as nothing. The SDK (1.76.0) reads only `img` and `media` from a post, and `media`
+ * without its `file_name`; a `file`, `audio` or `folder` element, or a link element other than
+ * `a`, it turns into an empty string. Exported for tests.
+ */
+export function postResources(content: string): { resources: Resource[]; lines: string[] } {
+  const resources: Resource[] = [];
+  const lines: string[] = [];
+  for (const paragraph of postParagraphs(content)) {
+    if (!Array.isArray(paragraph)) continue;
+    for (const node of paragraph) {
+      if (!node || typeof node !== "object") continue;
+      const el = node as Record<string, unknown>;
+      const fileKey = typeof el.file_key === "string" ? el.file_key : undefined;
+      const fileName = typeof el.file_name === "string" && el.file_name ? el.file_name : undefined;
+      const named = fileName ? ` name="${fileName.replaceAll('"', "&quot;")}"` : "";
+      switch (el.tag) {
+        case "img":
+          if (typeof el.image_key === "string") resources.push({ type: "image", fileKey: el.image_key });
+          break;
+        case "media":
+          if (fileKey) resources.push({ type: "file", fileKey, fileName });
+          break;
+        case "file":
+          if (fileKey) {
+            resources.push({ type: "file", fileKey, fileName });
+            lines.push(`<file key="${fileKey}"${named}/>`);
+          }
+          break;
+        case "audio":
+          if (fileKey) {
+            resources.push({ type: "audio", fileKey, fileName });
+            lines.push(`<audio key="${fileKey}"/>`);
+          }
+          break;
+        // A folder cannot be downloaded as a message resource: its name is what reaches the agent.
+        case "folder":
+          if (fileKey) lines.push(`<folder key="${fileKey}"${named}/>`);
+          break;
+        case "a":
+        case "text":
+        case "at":
+        case "code_block":
+        case "hr":
+        case "md":
+        case "emotion":
+          break;
+        default: {
+          // A cloud document or any other linked element: keep the link.
+          const href = typeof el.href === "string" ? el.href : typeof el.url === "string" ? el.url : undefined;
+          if (href) {
+            const label = [el.title, el.text, el.name].find((v) => typeof v === "string" && v) as string | undefined;
+            lines.push(label && label !== href ? `[${label}](${href})` : href);
+          }
+        }
+      }
+    }
+  }
+  return { resources, lines };
+}
+
+/**
+ * Newer Feishu clients wrap a post's markdown in `<p>…</p>`, which reached the agent as written.
+ * Removed outside code, so code that is about HTML keeps its tags. Exported for tests.
+ */
+export function stripParagraphs(text: string): string {
+  return text
+    .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/)
+    .map((part, i) =>
+      i % 2 === 1
+        ? part
+        : part.replace(/<\/p>[ \t]*\n?[ \t]*<p(?:\s[^>]*)?>/gi, "\n").replace(/<p(?:\s[^>]*)?>|<\/p>/gi, ""),
+    )
+    .join("");
+}
+
+/** The files and images in one message's content, by its type, as the SDK names them. */
+function contentResources(msgType: string | undefined, content: string | undefined): Resource[] {
+  if (!content) return [];
+  if (msgType === "post") return postResources(content).resources;
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(content) as Record<string, unknown>;
+  } catch {
+    return [];
+  }
+  const fileKey = typeof parsed?.file_key === "string" ? parsed.file_key : undefined;
+  const fileName = typeof parsed?.file_name === "string" && parsed.file_name ? parsed.file_name : undefined;
+  switch (msgType) {
+    case "image":
+      return typeof parsed.image_key === "string" ? [{ type: "image", fileKey: parsed.image_key }] : [];
+    case "file":
+      return fileKey ? [{ type: "file", fileKey, fileName }] : [];
+    case "audio":
+      return fileKey ? [{ type: "audio", fileKey, fileName }] : [];
+    case "media":
+      return fileKey ? [{ type: "video", fileKey, fileName }] : [];
+    default:
+      return [];
+  }
+}
+
+/** An attachment handle: messageResource.get needs the message the file is in and its key. */
+function attachment(messageId: string, r: Resource, index: number): InboundAttachment {
+  return {
+    id: `${messageId}|${r.type}|${r.fileKey}`,
+    name: r.fileName ?? `${r.type}-${index + 1}${r.type === "image" ? ".png" : ""}`,
+    ...(r.type === "image" ? { mime: "image/png" } : {}),
+  };
+}
+
+/**
+ * Every file and image in a forwarded chat record (`merge_forward`), the SDK reports none. Each is
+ * downloaded through the forwarded message it is in, so its handle carries that message's ID.
+ * Exported for tests.
+ */
+export function forwardedAttachments(items: readonly ListedMessage[], rootId: string): InboundAttachment[] {
+  const out: InboundAttachment[] = [];
+  const seen = new Set<string>();
+  for (const item of items) {
+    if (!item.message_id || item.message_id === rootId || item.deleted) continue;
+    for (const r of contentResources(item.msg_type, item.body?.content)) {
+      const handle = attachment(item.message_id, r, out.length);
+      if (seen.has(handle.id)) continue;
+      seen.add(handle.id);
+      out.push(handle);
+    }
+  }
+  return out;
+}
+
+/**
+ * A forwarded chat record's messages as the SDK renders them, with each card's text read the way
+ * live cards are: the SDK shows Feishu's simplified card shape only as "[interactive card]".
+ * Exported for tests.
+ */
+export function readableForwarded(items: readonly ListedMessage[]): ListedMessage[] {
+  return items.map((item) => {
+    if (item.msg_type !== "interactive") return item;
+    const text = extractInteractiveText(item.body?.content ?? "");
+    return text ? { ...item, msg_type: "text", body: { ...item.body, content: JSON.stringify({ text }) } } : item;
+  });
+}
+
+/**
+ * Map a normalized Feishu message to Mingle's shape. `forwarded` are the files of a forwarded
+ * chat record (`forwardedAttachments`). Exported for tests.
+ */
 export function toInbound(
   message: lark.NormalizedMessage,
   bot: BotIdentity,
   chatName: string | undefined,
   isBot = false,
+  forwarded: readonly InboundAttachment[] = [],
 ): InboundMessage | undefined {
   if (message.senderId === bot.id) return undefined;
   const dm = message.chatType === "p2p";
@@ -949,15 +1266,28 @@ export function toInbound(
   if (isUnparsedInteractive(message, raw) && raw?.message?.content) {
     text = extractInteractiveText(raw.message.content) ?? text;
   }
+  let resources: Resource[] = message.resources;
+  const isPost = (raw?.message?.message_type ?? message.rawContentType) === "post";
+  if (isPost && raw?.message?.content) {
+    const post = postResources(raw.message.content);
+    const names = new Map(post.resources.map((r) => [r.fileKey, r.fileName]));
+    resources = message.resources.map((r) => (r.fileName ? r : { ...r, fileName: names.get(r.fileKey) }));
+    for (const r of post.resources) if (!resources.some((m) => m.fileKey === r.fileKey)) resources.push(r);
+    for (const r of resources) {
+      const name = r.fileName;
+      if (name) text = text.replaceAll(`<file key="${r.fileKey}"/>`, `<file key="${r.fileKey}" name="${name}"/>`);
+    }
+    const missing = post.lines.filter((line) => !text.includes(line));
+    if (missing.length) text = [text === "[rich text message]" ? "" : text, ...missing].filter(Boolean).join("\n");
+    text = stripParagraphs(text);
+  }
   if (bot.name) text = text.replaceAll(`@${bot.name} `, "").replaceAll(`@${bot.name}`, "");
   text = text.replace(/[ \t]{2,}/g, " ").trim();
 
-  const attachments: InboundAttachment[] = message.resources.map((r, i) => ({
-    // messageResource.get needs the message and the key; keep both in the handle.
-    id: `${message.messageId}|${r.type}|${r.fileKey}`,
-    name: r.fileName ?? `${r.type}-${i + 1}${r.type === "image" ? ".png" : ""}`,
-    ...(r.type === "image" ? { mime: "image/png" } : {}),
-  }));
+  const attachments: InboundAttachment[] = [
+    ...resources.map((r, i) => attachment(message.messageId, r, i)),
+    ...forwarded,
+  ];
 
   const others = message.mentions
     .filter((m) => m.openId && !m.isBot && m.openId !== bot.id)
