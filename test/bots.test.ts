@@ -321,6 +321,15 @@ describe("bots in a chat", () => {
     expect(connection?.ownerId).toBeNull();
     expect(mingle.store.contactByPlatformId(connection?.id as string, "bot1")?.isBot).toBe(true);
 
+    // A claim code read back from the chat's history (MING-300) is the past: it claims nothing.
+    channel.receive({
+      text: connection?.claimCode as string,
+      chat: { platformId: "me", kind: "dm" },
+      sender: { id: "me", name: "Me", isBot: false },
+      earlier: true,
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(mingle.store.connection(connection?.id as string)?.ownerId).toBeNull();
     // The owner claims the bot with its code (docs/spec.md 4.7), then marks an account the platform
     // does not flag; the owner cannot be marked.
     channel.receive({

@@ -2111,7 +2111,13 @@ export class Mingle {
       ...(inbound.chat.kind === "dm" ? { peerId: inbound.sender.id } : {}),
     });
     let contact = this.store.touchContact(connectionId, inbound.sender.id, inbound.sender.name);
-    if (!connection.ownerId && chat.kind === "dm" && !knownBot && this.claim(connection, chat, contact, inbound))
+    if (
+      !connection.ownerId &&
+      chat.kind === "dm" &&
+      !knownBot &&
+      !inbound.earlier &&
+      this.claim(connection, chat, contact, inbound)
+    )
       return;
     const ownerId = connection.ownerId;
     this.learnMentioned(connectionId, ownerId, inbound);
