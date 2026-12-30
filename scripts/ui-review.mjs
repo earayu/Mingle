@@ -629,6 +629,10 @@ try {
     20_000,
   );
 
+  // A long note on the group (docs/spec.md 5.3 "聊天备注"): it must wrap, not overflow.
+  db.prepare("UPDATE chats SET note = ? WHERE id = 'c1'").run(
+    "本群巡检汇报限 2 行；周末路线以群公告为准，别转发到家里人群。Status reports here: two lines at most, and never repeat a member's phone number or home address in this group.\n下雨天先问领队再发通知。",
+  );
   db.close();
 
   const pages = process.env.UI_REMOTE_ONLY

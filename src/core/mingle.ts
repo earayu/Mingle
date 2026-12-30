@@ -70,7 +70,15 @@ import { coldRebuildFor } from "./cold.ts";
 import { diagnosisPrompt } from "./diagnose.ts";
 import { checkEnvName, checkEnvValue, decodeEnvValue, encodeEnvValue, envRef } from "./env.ts";
 import { MingleError, notFound } from "./errors.ts";
-import { formatHeard, formatOwnerBack, formatReminder, formatStandIn, formatUnmuted, renderMessage } from "./format.ts";
+import {
+  chatNoteLine,
+  formatHeard,
+  formatOwnerBack,
+  formatReminder,
+  formatStandIn,
+  formatUnmuted,
+  renderMessage,
+} from "./format.ts";
 import { checkHandoff, handoffPrompt } from "./handoff.ts";
 import {
   cueIn,
@@ -86,12 +94,13 @@ import {
 } from "./hearing.ts";
 import { createHome, memorySize, readRole, writeRole } from "./home.ts";
 import { slugify } from "./ids.ts";
-import { Lines, type LiveStep } from "./lines.ts";
+import { Lines, type LiveStep, MAX_LINES_RANGE } from "./lines.ts";
 import { BACKOFF_MS, type LinkEffect, type LinkEvent, type LinkState, step, stored } from "./link.ts";
 import { accessText, botBrakeNote, LiveReplies, pausedNote, stopNote } from "./live.ts";
 import { renderManual } from "./manual.ts";
 import { Outbox, type SendReport } from "./outbox.ts";
 import type { Paths } from "./paths.ts";
+import { NOTE_MAX_BYTES } from "./people.ts";
 import { Remotes, type RemoteTransport } from "./remotes.ts";
 import { AgentRuntime, type FailureInfo, type TextTrack } from "./runtime.ts";
 import { nextFire } from "./schedule.ts";
@@ -2202,7 +2211,12 @@ export class Mingle {
       this.pauseNoted.add(chat.id);
       const name = this.store.agent(connection.agentId)?.name ?? "";
       void this.outbox
-        .send(connection.agentId, { chatId: chat.id, text: pausedNote(connection.platform, name), replyTo: message.id })
+        .send(connection.agentId, {
+          chatId: chat.id,
+          text: pausedNote(connection.platform, name),
+          replyTo: message.id,
+          quotedOnly: true,
+        })
         .catch((error) => this.log(`paused note failed: ${(error as Error).message}`));
       return;
     }
@@ -2216,6 +2230,7 @@ export class Mingle {
             chatId: chat.id,
             text: stopNote(connection.platform, stopped),
             replyTo: message.id,
+            quotedOnly: true,
           })
           .catch((error) => this.log(`stop reply failed: ${(error as Error).message}`)),
       );
@@ -2786,6 +2801,7 @@ export class Mingle {
     ).length;
     const live = stretch.lane === "fast" || stretch.lane === "steer" ? stretch.engaged : undefined;
     runtime.enqueueText(formatHeard(this.store, chat, messages, { omitted, ...(live ? { live } : {}) }), {
+      chatId: chat.id,
       track: this.timeStretch(waiting.agentId, chat.id, stretch, {
         count: messages.length + omitted,
         first: omitted > 0 ? from : (messages[0]?.createdAt ?? now),
@@ -3041,6 +3057,35 @@ export class Mingle {
     this.store.setAskAll(this.agent(idOrSlug).id, on);
   }
 
+  /** The agent's note on one of its chats (docs/spec.md 5.1 "chat note"); null or empty removes it. */
+  setChatNote(idOrSlug: string, chatId: string, note: unknown): Chat {
+    const agent = this.agent(idOrSlug);
+    const chat = this.store.agentChat(agent.id, chatId);
+    if (!chat) throw notFound("chat", chatId);
+    if (note !== null && typeof note !== "string")
+      throw new MingleError("note_invalid", "pass the note on standard input, or --clear to remove it");
+    const text = note?.replace(/\s+$/, "") || null;
+    if (text && Buffer.byteLength(text, "utf8") > NOTE_MAX_BYTES)
+      throw new MingleError(
+        "note_too_long",
+        `keep the note under ${NOTE_MAX_BYTES} bytes (about 600 Chinese or 2000 English characters); put longer notes in notes/`,
+      );
+    this.store.setChatNote(chat.id, text);
+    return this.store.chat(chat.id) as Chat;
+  }
+
+  /** How many lines the agent may run at once (docs/spec.md 4.13); queued ones start if there is room now. */
+  setMaxLines(idOrSlug: string, max: unknown): void {
+    const agent = this.agent(idOrSlug);
+    if (typeof max !== "number" || !Number.isInteger(max) || max < MAX_LINES_RANGE.min || max > MAX_LINES_RANGE.max)
+      throw new MingleError(
+        "max_lines_invalid",
+        `give a whole number from ${MAX_LINES_RANGE.min} to ${MAX_LINES_RANGE.max}`,
+      );
+    this.store.setMaxLines(agent.id, max);
+    this.lines.reschedule(agent.id);
+  }
+
   /** Switch the daily memory tidy-up (docs/spec.md 4.5) on or off for one agent. */
   setTidy(idOrSlug: string, on: boolean): void {
     this.store.setTidy(this.agent(idOrSlug).id, on);
@@ -3167,7 +3212,10 @@ export class Mingle {
       this.log(`reminder ${reminder.id} fired but agent ${reminder.agentId} has no runtime`);
       return;
     }
-    runtime.enqueueText(formatReminder(reminder, now, this.reminderQuote(reminder)));
+    runtime.enqueueText(
+      formatReminder(reminder, now, this.reminderQuote(reminder)),
+      reminder.chatId ? { chatId: reminder.chatId } : {},
+    );
   }
 
   /**
@@ -3323,6 +3371,7 @@ export class Mingle {
         state: "changed",
         text: changedText(result.output),
       }),
+      reminder.chatId ? { chatId: reminder.chatId } : {},
     );
   }
 
@@ -3348,7 +3397,7 @@ export class Mingle {
    * The owner closes an open task from the console (docs/spec.md 4.6). False when it was already
    * done or closed. The agent hears it with its next input.
    */
-  closeTask(idOrSlug: string, taskId: string): boolean {
+  closeTask(idOrSlug: string, taskId: string, by: "owner" | "agent" = "owner"): boolean {
     const agent = this.agent(idOrSlug);
     const task = this.store.task(agent.id, taskId);
     if (!task) throw notFound("task", taskId);
@@ -3356,11 +3405,13 @@ export class Mingle {
     if (task.status === "done" || task.status === "closed")
       return Boolean(task.lineState && task.lineState !== "ended");
     this.store.setTaskStatus(agent.id, task.id, "closed");
-    this.store.addOwnerNote(
-      agent.id,
-      `[mingle] The owner closed task ${task.id} (${quoteNote(task.title)}) in the console. Stop working on it.`,
-    );
-    this.log(`${agent.name}: owner closed task ${task.id}`);
+    // The agent stopped it itself (`task stop`): it knows; only the owner's stop needs telling.
+    if (by === "owner")
+      this.store.addOwnerNote(
+        agent.id,
+        `[mingle] The owner closed task ${task.id} (${quoteNote(task.title)}) in the console. Stop working on it.`,
+      );
+    this.log(`${agent.name}: ${by} closed task ${task.id}`);
     return true;
   }
 
@@ -3425,18 +3476,34 @@ export class Mingle {
   private lineSource(task: Task): string {
     const message = task.fromMessage ? this.store.message(task.fromMessage) : undefined;
     const agent = this.store.agent(task.agentId);
-    if (!message || !agent) return "";
+    if (!agent) return "";
     const render = (m: Message) => renderMessage(this.store, m, { agentName: agent.name });
+    const note = task.fromChat ? this.chatNoteLine(task.fromChat) : "";
+    // Started for a chat, not a message (a reminder's work): what was said there lately.
+    if (!message) {
+      if (!task.fromChat || task.fromMessage) return "";
+      const recent = this.store.chatMessages(task.fromChat, LINE_SOURCE_BEFORE).map(render).filter(Boolean);
+      return [
+        note,
+        recent.length ? `What was said lately in ${task.fromChat}, oldest first:\n${recent.join("\n")}` : "",
+        this.lineWhere(task),
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+    }
     const before = this.store.chatMessages(message.chatId, LINE_SOURCE_BEFORE, message.id).map(render).filter(Boolean);
     const parts = [`The message this work is for:\n${render(message)}`];
     if (before.length) parts.unshift(`What was said before it in that chat, oldest first:\n${before.join("\n")}`);
     parts.push(`For more, read the chat: "$MINGLE_CLI" message read ${message.chatId} --around ${message.id}`);
+    if (note) parts.push(note);
     parts.push(this.lineWhere(task));
     return parts.join("\n\n");
   }
 
   /** Where the line talks about its work (docs/spec.md 4.13): its thread, one about to open, or nowhere. */
   private lineWhere(task: Task): string {
+    if (!task.fromMessage)
+      return `[mingle] This work was started for chat ${task.threadChat ?? task.fromChat}, not for a message: "message send" posts there. Send only what that chat should see (the result, or a question), and say how far you are with "$MINGLE_CLI" task status.`;
     if (task.threadChat)
       return `[mingle] This work has a thread: ${task.threadChat}. "message send" goes there; talk there as the work goes, and reply to ${task.fromMessage} only with the result.`;
     return this.canOpenThread(task)
@@ -3444,9 +3511,14 @@ export class Mingle {
       : '[mingle] This chat has no threads: do not post progress in it. Say how far you are with "$MINGLE_CLI" task status instead; message send only to ask the person something.';
   }
 
+  /** The agent's note on a chat, for a line's brief: a line opens its own session, so it always comes. */
+  private chatNoteLine(chatId: string): string {
+    return chatNoteLine(this.store, chatId)?.text ?? "";
+  }
+
   /** A reply to the message this work is for can open a thread under it (docs/spec.md 4.13). */
   canOpenThread(task: Task): boolean {
-    if (task.threadChat) return false;
+    if (task.threadChat || !task.fromMessage) return false;
     const chat = task.fromChat ? this.store.chat(task.fromChat) : undefined;
     return Boolean(chat?.kind === "group" && this.live.get(chat.connectionId)?.capabilities().threads);
   }
@@ -3476,7 +3548,23 @@ export class Mingle {
   }
 
   /** The agent starts a line for work that takes a while (docs/spec.md 4.13). */
-  runTask(agentId: string, input: { title: string; from: string; brief: string }): Task {
+  runTask(agentId: string, input: { title: string; from?: string; chat?: string; brief: string }): Task {
+    // For a chat, not a message: a reminder's work has no message to answer (docs/spec.md 4.13).
+    if (!input.from) {
+      const chat = input.chat ? this.store.agentChat(agentId, input.chat) : undefined;
+      if (!chat) throw notFound("chat", input.chat ?? "");
+      const task = this.store.createLineTask({
+        agentId,
+        title: input.title,
+        fromMessage: null,
+        fromChat: chat.id,
+        brief: input.brief,
+        threadChat: chat.kind === "thread" ? chat.id : null,
+      });
+      this.log(`${this.store.agent(agentId)?.name ?? agentId}: line ${task.id} for chat ${chat.id}`);
+      this.lines.start(task);
+      return this.store.task(agentId, task.id) as Task;
+    }
     const message = this.store.agentMessage(agentId, input.from);
     if (!message) throw notFound("message", input.from);
     // One message, one line: a second would answer the same person beside the first, as the same agent.
@@ -3577,7 +3665,7 @@ export class Mingle {
     if (text) this.store.updateLine(task.id, { summary: text.slice(0, 4000) });
     this.store.addOwnerNote(
       agentId,
-      `[mingle] Task ${task.id} ("${task.title}") is done; your line already answered in the chat.${text ? ` Its summary:\n${text.slice(0, 2000)}` : ""}\nWrite into MEMORY.md and notes/ what you will need later.`,
+      `[mingle] Task ${task.id} ("${task.title}") is done; your line already answered in the chat.${text ? ` Its summary:\n${text.slice(0, 2000)}` : ""}`,
     );
     return this.store.task(agentId, task.id) as Task;
   }

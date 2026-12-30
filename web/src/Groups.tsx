@@ -16,7 +16,18 @@ import {
 import { ChevronIcon } from "./ChatApps.tsx";
 import { errorText, type MessageKey, type Translate, useI18n } from "./i18n.ts";
 import { PlatformIcon } from "./platforms.tsx";
-import { BackIcon, Button, Group, GroupRow, Input, relativeTime, Section, Segmented, StatusDot } from "./ui.tsx";
+import {
+  BackIcon,
+  Button,
+  Group,
+  GroupRow,
+  Input,
+  relativeTime,
+  Section,
+  Segmented,
+  StatusDot,
+  Textarea,
+} from "./ui.tsx";
 
 /** Collapsed past this many, as the decided groups on a bot's page are. */
 const SHOWN = 6;
@@ -278,7 +289,98 @@ export function GroupPage({
           </GroupRow>
         </Group>
       </Section>
+      {group.note !== undefined ? (
+        <NoteSection key={`n-${group.chat.id}`} agent={agent} chatId={group.chat.id} note={group.note} />
+      ) : null}
     </>
+  );
+}
+
+/**
+ * The agent's note on this group (docs/spec.md 5.3 "聊天备注"): house rules it sees the first time
+ * the group comes up in a conversation. Read in place; "Edit" turns it into a text box, saved with
+ * "Save" or ⌘Return, Esc gives up. The agent can edit it too, so the page shows what is saved now.
+ */
+function NoteSection({ agent, chatId, note }: { agent: AgentView; chatId: string; note: string | null }) {
+  const { t } = useI18n();
+  const [saved, setSaved] = useState(note);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  useEffect(() => setSaved(note), [note]);
+  const save = async (text: string | null) => {
+    setSaving(true);
+    setFailure(null);
+    try {
+      setSaved((await api.setChatNote(agent.id, chatId, text?.trim() ? text : null)).note);
+      setDraft(null);
+    } catch (error) {
+      setFailure(errorText(t, error));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <Section title={t("groups.note")}>
+      <Group>
+        {draft === null ? (
+          <GroupRow className="flex-wrap">
+            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+              {saved ? (
+                <span className="selectable whitespace-pre-wrap break-words">{saved}</span>
+              ) : (
+                <span className="text-ink2">{t("groups.noteEmpty")}</span>
+              )}
+              <span className="text-small text-ink2">{t("groups.noteHint", { name: agent.name })}</span>
+            </span>
+            <Button small onClick={() => setDraft(saved ?? "")}>
+              {saved ? t("agent.edit") : t("groups.noteAdd")}
+            </Button>
+          </GroupRow>
+        ) : (
+          <form
+            className="flex flex-col gap-2 px-4 py-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!saving) void save(draft);
+            }}
+          >
+            <Textarea
+              aria-label={t("groups.note")}
+              autoFocus
+              disabled={saving}
+              value={draft}
+              placeholder={t("groups.notePlaceholder", { name: agent.name })}
+              onChange={(e) => {
+                setDraft(e.target.value);
+                setFailure(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") setDraft(null);
+              }}
+            />
+            <span className="flex flex-wrap items-center gap-2">
+              <Button small type="submit" variant="primary" disabled={saving || draft === (saved ?? "")}>
+                {t("agent.save")}
+              </Button>
+              <Button small disabled={saving} onClick={() => setDraft(null)}>
+                {t("agent.cancel")}
+              </Button>
+              {saved ? (
+                <Button small variant="ghost" className="ml-auto" disabled={saving} onClick={() => void save(null)}>
+                  {t("groups.noteRemove")}
+                </Button>
+              ) : null}
+            </span>
+          </form>
+        )}
+        {failure ? (
+          <p role="alert" className="px-4 pb-3 text-caption text-red">
+            {failure}
+          </p>
+        ) : null}
+      </Group>
+    </Section>
   );
 }
 

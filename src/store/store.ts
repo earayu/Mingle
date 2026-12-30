@@ -43,6 +43,8 @@ export interface Agent {
   askAll: boolean;
   /** Give the agent a daily turn to tidy its memory while it is idle (docs/spec.md 4.5). */
   tidy: boolean;
+  /** How many lines it may run at the same time; more wait their turn (docs/spec.md 4.13). */
+  maxLines: number;
   /** Up to when the owner has seen the private chat in the console (docs/spec.md 6.9). */
   chatSeenAt: number;
   createdAt: number;
@@ -161,6 +163,8 @@ export interface Chat {
   standIn: StandIn;
   /** Direct chats only: the other person's ID on the platform, when known. */
   peerId: string | null;
+  /** The agent's note on this chat: house rules, what stays private (docs/spec.md 5.1 "chat note"). */
+  note: string | null;
 }
 
 /** How the agent handles a group message to its owner the owner leaves unanswered (docs/spec.md 4.2). */
@@ -482,6 +486,15 @@ export class Store {
     }
     if (!sets.length) return;
     this.db.prepare(`UPDATE agents SET ${sets.join(", ")}, updated_at = ? WHERE id = ?`).run(...values, this.now(), id);
+  }
+
+  setMaxLines(id: string, max: number): void {
+    this.db.prepare("UPDATE agents SET max_lines = ?, updated_at = ? WHERE id = ?").run(max, this.now(), id);
+  }
+
+  /** The agent's note on a chat; null removes it. */
+  setChatNote(id: string, note: string | null): void {
+    this.db.prepare("UPDATE chats SET note = ?, updated_at = ? WHERE id = ?").run(note, this.now(), id);
   }
 
   setAskAll(id: string, on: boolean): void {
@@ -1879,7 +1892,8 @@ export class Store {
   createLineTask(input: {
     agentId: string;
     title: string;
-    fromMessage: string;
+    /** Null for work started for a chat rather than a message (`task run --chat`). */
+    fromMessage: string | null;
     fromChat: string;
     brief: string;
     /** The thread the work happens in from the start: the message was already in one. */
@@ -1980,13 +1994,14 @@ export class Store {
 
   /**
    * A line still on the work for `messageId`: queued, running or waiting for more. Not one that was
-   * stopped, closed or stopped with an error (that one is started again with a new line).
+   * stopped, closed, finished or stopped with an error: for those a new `task run` starts a clean line.
+   * A finished line still wakes when someone replies to what it said, or speaks in its thread.
    */
   lineFromMessage(agentId: string, messageId: string): Task | undefined {
     const row = this.db
       .prepare(
         `SELECT * FROM tasks WHERE agent_id = ? AND from_message = ? AND line_state IN ('queued', 'running', 'idle')
-           AND status != 'closed' ORDER BY created_at DESC LIMIT 1`,
+           AND status NOT IN ('closed', 'done') ORDER BY created_at DESC LIMIT 1`,
       )
       .get(agentId, messageId) as Row | undefined;
     return row && toTask(row);
@@ -2170,6 +2185,55 @@ export class Store {
     return changed ? this.reminder(agentId, id) : undefined;
   }
 
+  /**
+   * A reminder changed in place (`reminder edit`), keeping its ID. A new check command starts over:
+   * its own baseline, no failures carried from the old one.
+   */
+  updateReminder(
+    agentId: string,
+    id: string,
+    patch: {
+      body: string;
+      rule: string;
+      chatId: string | null;
+      sourceMessageId: string | null;
+      nextFireAt: number;
+      check: { command: string; once: boolean; hash: string | null; until: number | null } | null;
+    },
+  ): Reminder | undefined {
+    const before = this.reminder(agentId, id);
+    if (!before) return undefined;
+    const check = patch.check;
+    const fresh = check?.command !== before.check?.command;
+    this.db
+      .prepare(
+        `UPDATE reminders SET body = ?, rule = ?, chat_id = ?, source_message_id = ?, next_fire_at = ?,
+           check_command = ?, check_once = ?, check_hash = ?, check_until = ?,
+           check_failures = CASE WHEN ? THEN 0 ELSE check_failures END,
+           check_error = CASE WHEN ? THEN NULL ELSE check_error END,
+           last_checked_at = CASE WHEN ? THEN ? ELSE last_checked_at END
+         WHERE id = ? AND agent_id = ?`,
+      )
+      .run(
+        patch.body,
+        patch.rule,
+        patch.chatId,
+        patch.sourceMessageId,
+        patch.nextFireAt,
+        check?.command ?? null,
+        check?.once ? 1 : 0,
+        check?.hash ?? null,
+        check?.until ?? null,
+        fresh ? 1 : 0,
+        fresh ? 1 : 0,
+        fresh ? 1 : 0,
+        check && fresh ? this.now() : null,
+        id,
+        agentId,
+      );
+    return this.reminder(agentId, id);
+  }
+
   deleteReminder(agentId: string, id: string): boolean {
     return this.db.prepare("DELETE FROM reminders WHERE id = ? AND agent_id = ?").run(id, agentId).changes > 0;
   }
@@ -2333,6 +2397,7 @@ function toAgent(r: Row): Agent {
     hasReplied: Number(r.has_replied) === 1,
     askAll: Number(r.ask_all) === 1,
     tidy: Number(r.tidy) === 1,
+    maxLines: Number(r.max_lines ?? 32),
     chatSeenAt: Number(r.chat_seen_at ?? 0),
     createdAt: Number(r.created_at),
   };
@@ -2441,6 +2506,7 @@ function toChat(r: Row): Chat {
     },
     aliases: aliases(r.aliases),
     peerId: str(r.peer_id),
+    note: str(r.note),
   };
 }
 

@@ -19,7 +19,7 @@ M3 进行中，进度见 `docs/spec.md` 11.1–11.3。已实现：存储、Agent
 - `src/core/mingle.ts`：整个进程的装配，收消息（inbox）、连接管理、提醒触发
 - `src/core/runtime.ts`：每个 Agent 的会话与消息投递，`docs/spec.md` 4.1–4.3 的实现
 - `src/core/outbox.ts`：所有对外发送
-- `src/core/lines.ts`：同时做几件事（`docs/spec.md` 4.13）：每件事一个会话、最多 3 条、排队与恢复
+- `src/core/lines.ts`：同时做几件事（`docs/spec.md` 4.13）：每件事一个会话、按 Agent 的上限（默认 32 条）排队与恢复
 - `src/core/inbound.ts`：入站消息状态机，所有状态写入经 `Store.moveInbound`（`docs/spec.md` 4.10）
 - `src/api/server.ts`：本地 HTTP API，`/v1/agent/*` 给 CLI，`/v1/admin/*` 给 owner
 - `src/cli/main.ts`：`mingle` 命令；`src/cli/manage.ts` 是设置与管理类命令，`src/cli/help.ts` 是分组帮助；`src/cli/manual.md` 是注入给 harness 的指南
@@ -71,7 +71,7 @@ docs/           文档
 - **平台 SDK 只在对应的 `src/channels/<平台>/` 内被引用。** 核心层只认 `Channel` 接口和语义类型，不出现平台名称的分支判断。
 - **Agent 对 IM 的一切输出都经过 `mingle` CLI 和本地 API。** 不要在别处直接调用适配器发消息，权限检查集中在 API 层。
 - **`mingle` CLI 保持小而稳定。** 新增命令先在 `docs/spec.md` 第 5 节定义。操作指南和注入给 harness 的提示词必须由同一份源生成。
-- **控制台能做的，CLI 也要能做（docs/spec.md 5.3「设置与管理」）。** 给控制台加功能时同步加 `mingle` 命令和测试。Agent 自身的设置（头像、名字、所在群的设置、准入、需要处理的消息）走 `/v1/agent/me/*`，新路径要加进 `src/api/server.ts` 的 `SELF_ROUTES` 白名单；大脑、环境变量、连接、Agent 生命周期只走 `/v1/admin/*`。完整参数写进 `src/cli/help.ts` 对应组的 `--help`，`src/cli/manual.md` 只列能力和组名，不写参数。
+- **控制台能做的，CLI 也要能做；人能对 Agent 做的，Agent 在会话里也能做（docs/spec.md 5.3「设置与管理」，维护者批准）。** Mingle 更多是给 Agent 用的。给控制台加功能时同步加 `mingle` 命令和测试。Agent 自身的设置（头像、名字、角色、大脑、模型、思考强度、整理开关、准入、同时几条线、所在聊天的设置、需要处理的消息、自己的任务、环境变量）走 `/v1/agent/me/*`，新路径要加进 `src/api/server.ts` 的 `SELF_ROUTES` 白名单；不属于某个 Agent 的查看和自检（大脑目录、模型、额度、自己的连接重连、心跳开关）走 `/v1/agent/owner/*` 的 `OWNER_ROUTES` 白名单。环境变量只能写、删，不加任何读明文值的接口。安装 / 登录大脑、增删连接、Agent 生命周期（暂停、重置、删除）、SSH 主机和代理只走 `/v1/admin/*`。完整参数写进 `src/cli/help.ts` 对应组的 `--help`，`src/cli/manual.md` 只列能力和组名，不写参数。
 - **Agent 主目录只约定 `ROLE.md`、`MEMORY.md`、`notes/`。** 不要让 Mingle 往里写别的文件。
 - **系统相关代码只在 `src/platform/`。** 核心保持可在 Linux 上无界面运行。
 - **渠道能力按机器人实例判断。** 新增呈现能力时同时写明不支持时的降级行为。

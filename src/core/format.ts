@@ -169,24 +169,18 @@ export function formatHeard(
     })
     .filter(Boolean);
   const count = lines.length === 1 ? "1 message" : `${lines.length} messages`;
-  // The pace is the group's: a thread's stretch names the group it belongs to.
-  const hearId = chat.parentId ?? chat.id;
   // Only the newest ones fit: say how many came before, and where to read them.
   const earlier =
     omitted > 0 && messages[0]
       ? ` ${omitted === 1 ? "1 earlier message is" : `${omitted} earlier messages are`} not shown: \`message read ${chat.id} --before ${messages[0].id}\`.`
       : "";
+  // One line of signal: how to treat what was heard is in the guide (src/cli/manual.md "Groups").
   const live = heardNames(store, chat, messages, opts.live);
-  if (live.length > 0) {
-    return [
-      `[mingle] Heard in ${chat.id}: ${count}. You are in a conversation here with ${listNames(live)}: what they say is likely meant for you even without an @.${earlier} Reply as you would in chat: if what you will do takes a moment, send a short line first, then one thought per message. Answer one with \`message reply <msg>\`, or the group with \`message send --to ${chat.id}\`. Saying nothing is still fine if it was not for you.${bursts(store, chat, messages)}`,
-      ...lines,
-    ].join("\n\n");
-  }
-  return [
-    `[mingle] Heard in ${chat.id}: ${count} said there, none addressed to you.${earlier} This group lets you hear everything; speak only when you have something worth adding, or someone there clearly means you. Answer one with \`message reply <msg>\`, or the group with \`message send --to ${chat.id}\`. Saying nothing is fine, and then do not send anything to say so. If this group is mostly not for you, hear it less: \`chat hear ${hearId} --every 1h\`, or \`--mute\` to hear nothing until someone there addresses you.`,
-    ...lines,
-  ].join("\n\n");
+  const head =
+    live.length > 0
+      ? `[mingle] Heard in ${chat.id} (${count}; in conversation with ${listNames(live)})`
+      : `[mingle] Heard in ${chat.id} (${count}, none addressed to you)`;
+  return [`${head}${earlier}${live.length > 0 ? bursts(store, chat, messages) : ""}`, ...lines].join("\n\n");
 }
 
 /** A wait as people say it: "15 sec", "10 min", "2 h". */
@@ -324,5 +318,22 @@ function bursts(store: Store, chat: Chat, messages: readonly Message[]): string 
     }
   }
   close();
-  return runs.map((r) => ` ${r.name} sent ${r.count} messages in a row: answer them once, not each.`).join("");
+  return runs.map((r) => ` ${r.name} sent ${r.count} in a row: answer once.`).join("");
+}
+
+/** A chat note is shown up to this many characters; the rest is one `chat info` away. */
+const CHAT_NOTE_CARD_CHARS = 600;
+
+/**
+ * The agent's note on a chat, as it comes with the first message from there in a session
+ * (docs/spec.md 5.1 "chat note"): a thread without a note of its own goes by its group's.
+ */
+export function chatNoteLine(store: Store, chatId: string): { chat: string; text: string } | undefined {
+  let chat = store.chat(chatId);
+  if (chat && !chat.note?.trim() && chat.parentId) chat = store.chat(chat.parentId);
+  const note = chat?.note?.trim();
+  if (!chat || !note) return undefined;
+  const short =
+    note.length > CHAT_NOTE_CARD_CHARS ? `${note.slice(0, CHAT_NOTE_CARD_CHARS)}… (rest: chat info ${chat.id})` : note;
+  return { chat: chat.id, text: `[mingle] About chat ${chat.id}${chat.name ? ` (${chat.name})` : ""}: ${short}` };
 }

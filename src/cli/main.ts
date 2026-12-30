@@ -13,6 +13,7 @@ import {
   CliError,
   type Flags,
   need,
+  ownerClient,
   parse,
   print,
   readStdin,
@@ -165,6 +166,39 @@ function sendText(report: SendReport): string {
   return lines.join("\n");
 }
 
+/** A reminder as `GET /v1/agent/reminders` has it. */
+interface ReminderView {
+  id: string;
+  body: string;
+  rule: string;
+  nextFireAt: number;
+  chatId: string | null;
+  sourceMessageId: string | null;
+  check: { command: string; once: boolean; failures: number; error: string | null; until: number | null } | null;
+}
+
+/** Characters of a reminder's text and command in the one-line list. */
+const REMINDER_LINE_CHARS = 80;
+
+function oneLine(text: string): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  const chars = [...flat];
+  return chars.length > REMINDER_LINE_CHARS ? `${chars.slice(0, REMINDER_LINE_CHARS - 1).join("")}…` : flat;
+}
+
+/** A reminder in the list: its text on one line, and its check on the next, unless `full` (`reminder show`). */
+export function reminderText(r: ReminderView, full: boolean): string {
+  // Set for a message: that says where. Otherwise the chat, if it has one.
+  const where = r.sourceMessageId ? `  (from ${r.sourceMessageId})` : r.chatId ? `  (in ${r.chatId})` : "";
+  const shorten = full ? (text: string) => text : oneLine;
+  const check = (c: NonNullable<ReminderView["check"]>) =>
+    `    check${c.once ? " (once)" : ""} ${c.until === null ? "forever" : `until ${time(c.until)}`}: ${shorten(c.command)}${c.failures ? `\n    failing ${c.failures}x: ${shorten(c.error ?? "")}` : ""}`;
+  return [
+    `${r.id}  ${time(r.nextFireAt)}  ${r.rule}  ${shorten(r.body)}${where}`,
+    ...(r.check ? [check(r.check)] : []),
+  ].join("\n");
+}
+
 // ---------------------------------------------------------------- commands
 
 async function agentCommand(group: string, action: string | undefined, args: string[], flags: Flags): Promise<boolean> {
@@ -252,6 +286,7 @@ async function agentCommand(group: string, action: string | undefined, args: str
         platform: string;
         kind: string;
         name: string | null;
+        note?: string | null;
         members: { id: string; name: string; profile: string | null; bot: boolean }[] | null;
         hearing: Hearing | null;
         settings?: ChatSettings | null;
@@ -276,6 +311,7 @@ async function agentCommand(group: string, action: string | undefined, args: str
                 ),
               ].join("\n")
             : "members: not available on this chat app",
+          info.note ? `your note:\n${info.note}` : "your note: none (mingle chat note)",
         ].join("\n"),
       );
       return true;
@@ -395,14 +431,16 @@ async function agentCommand(group: string, action: string | undefined, args: str
       return true;
     }
     case "task run": {
-      const usage = 'usage: mingle task run "title" --from <message-id>, the brief on standard input';
+      const usage =
+        'usage: mingle task run "title" --from <message-id> | --chat <chat-id>, the brief on standard input';
       const title = need(args.join(" "), "title_required", usage);
-      const from = need(flags.from, "from_required", usage);
+      if (flags.from && flags.chat) throw new CliError("flags_conflict", `pass --from or --chat, not both; ${usage}`);
+      const from = flags.chat ? undefined : need(flags.from, "from_required", usage);
       const brief = need((await readStdin()).trim(), "brief_required", usage);
       const task = await call()<{ id: string; title: string; lineState: string; thread?: string }>(
         "POST",
         "/v1/agent/tasks/run",
-        { title, from, brief },
+        { title, ...(from ? { from } : { chat: flags.chat }), brief },
       );
       // Where people follow the work: a thread under the message where the chat app has them.
       const where =
@@ -414,7 +452,9 @@ async function agentCommand(group: string, action: string | undefined, args: str
       print(task, () =>
         task.lineState === "queued"
           ? `started ${task.id}: ${task.title} (waiting for a free line; it starts by itself)${where}`
-          : `started ${task.id}: ${task.title}; it answers under ${from} itself${where}`,
+          : from
+            ? `started ${task.id}: ${task.title}; it answers under ${from} itself${where}`
+            : `started ${task.id}: ${task.title}; it reports in ${flags.chat} itself`,
       );
       return true;
     }
@@ -486,34 +526,53 @@ async function agentCommand(group: string, action: string | undefined, args: str
       );
       return true;
     }
+    case "reminder edit": {
+      const usage =
+        'usage: mingle reminder edit <reminder-id> ["text" | --text-stdin] [--in 6h | --at <time> | --every daily@09:00] [--chat <chat-id> | --from <message-id>] [--check <command>] [--once] [--for 7d|forever]';
+      const id = need(args[0], "reminder_id_required", usage);
+      const given = args.slice(1).join(" ").trim();
+      if (given && flags["text-stdin"])
+        throw new CliError("flags_conflict", `give the text or --text-stdin, not both; ${usage}`);
+      const text = flags["text-stdin"] ? need((await readStdin()).trim(), "text_required", usage) : given || undefined;
+      const changes = {
+        text,
+        in: flags.in,
+        at: flags.at,
+        every: flags.every,
+        chat: flags.chat,
+        from: flags.from,
+        check: flags.check,
+        once: flags.once,
+        for: flags.for,
+      };
+      if (Object.values(changes).every((v) => v === undefined)) throw new CliError("nothing_to_change", usage);
+      const reminder = await call()<ReminderView & { checkOutput?: string | null }>(
+        "PATCH",
+        `/v1/agent/reminders/${id}`,
+        changes,
+      );
+      print(reminder, () =>
+        [
+          `changed ${reminder.id}, next ${reminder.check ? "check " : ""}at ${time(reminder.nextFireAt)}`,
+          ...(reminder.checkOutput !== undefined
+            ? [`it fires when the output changes from:\n${reminder.checkOutput || "(empty)"}`]
+            : []),
+        ].join("\n"),
+      );
+      return true;
+    }
+    case "reminder show": {
+      const id = need(args[0], "reminder_id_required", "usage: mingle reminder show <reminder-id>");
+      const found = (await call()<ReminderView[]>("GET", "/v1/agent/reminders")).find((r) => r.id === id);
+      if (!found) throw new CliError("not_found", `no reminder ${id}; "mingle reminder list" lists them`);
+      print(found, () => reminderText(found, true));
+      return true;
+    }
     case "reminder list": {
-      const reminders = await call()<
-        {
-          id: string;
-          body: string;
-          rule: string;
-          nextFireAt: number;
-          sourceMessageId: string | null;
-          check: {
-            command: string;
-            once: boolean;
-            failures: number;
-            error: string | null;
-            until: number | null;
-          } | null;
-        }[]
-      >("GET", "/v1/agent/reminders");
-      const checkLine = (c: NonNullable<(typeof reminders)[number]["check"]>) =>
-        `\n    check${c.once ? " (once)" : ""} ${c.until === null ? "forever" : `until ${time(c.until)}`}: ${c.command}${c.failures ? `\n    failing ${c.failures}x: ${c.error}` : ""}`;
+      const reminders = await call()<ReminderView[]>("GET", "/v1/agent/reminders");
+      // One line each unless --full: a long prompt or command would bury the rest.
       print(reminders, () =>
-        reminders.length
-          ? reminders
-              .map(
-                (r) =>
-                  `${r.id}  ${time(r.nextFireAt)}  ${r.rule}  ${r.body}${r.sourceMessageId ? `  (from ${r.sourceMessageId})` : ""}${r.check ? checkLine(r.check) : ""}`,
-              )
-              .join("\n")
-          : "no reminders",
+        reminders.length ? reminders.map((r) => reminderText(r, Boolean(flags.full))).join("\n") : "no reminders",
       );
       return true;
     }
@@ -545,10 +604,18 @@ async function agentCommand(group: string, action: string | undefined, args: str
         home: string;
         connections: { platform: string; bot: string; state: string }[];
         line?: string;
-        doing: { id: string; title: string; status: string; line: string | null; from: string | null }[];
-      }>("GET", "/v1/agent/whoami");
+        doing: {
+          id: string;
+          title: string;
+          status: string;
+          line: string | null;
+          from: string | null;
+          chat?: string | null;
+        }[];
+      }>("GET", `/v1/agent/whoami${flags.all ? "?all=1" : ""}`);
       const doing = me.doing.map(
-        (t) => `  ${t.id}  ${t.line === "idle" ? t.status : t.line}  ${t.title}  (from ${t.from})`,
+        (t) =>
+          `  ${t.id}  ${t.line === "idle" ? t.status : t.line}  ${t.title}  (${t.from ? `from ${t.from}` : `for ${t.chat ?? "-"}`})`,
       );
       print(me, () =>
         [
@@ -647,28 +714,6 @@ async function adminCommand(group: string, action: string | undefined, args: str
     case "agent list": {
       const status = await adminClient()<{ agents: AgentView[] }>("GET", "/v1/admin/status");
       print(status.agents, () => status.agents.map(agentLine).join("\n") || "no agents");
-      return true;
-    }
-    case "agent model": {
-      const usage = "usage: mingle agent model <agent> <model|default>";
-      const id = need(args[0], "agent_required", usage);
-      const choice = need(args[1], "model_required", usage).trim();
-      if (!choice) throw new CliError("model_required", usage);
-      const agent = await adminClient()<AgentView>("PATCH", `/v1/admin/agents/${id}`, {
-        model: choice === "default" ? null : choice,
-      });
-      print(agent, () =>
-        agent.model
-          ? `model set to ${agent.model}; it applies from the next message`
-          : "model set to the harness default; it applies from the next message",
-      );
-      return true;
-    }
-    case "agent role": {
-      const id = need(args[0], "agent_required", "usage: mingle agent role <agent> <<'ROLE' ... ROLE");
-      const role = flags["role-file"] ? readFileSync(flags["role-file"], "utf8") : await readStdin();
-      await adminClient()("PUT", `/v1/admin/agents/${id}/role`, { role });
-      print({ ok: true }, () => "role updated; it applies from the next message");
       return true;
     }
     case "agent stop": {
@@ -791,8 +836,8 @@ async function adminCommand(group: string, action: string | undefined, args: str
       const path = "/v1/admin/telemetry";
       const view =
         action === "on" || action === "off"
-          ? await adminClient()<TelemetryView>("PUT", path, { enabled: action === "on" })
-          : await adminClient()<TelemetryView>("GET", path);
+          ? await ownerClient()<TelemetryView>("PUT", path, { enabled: action === "on" })
+          : await ownerClient()<TelemetryView>("GET", path);
       print(view, () => telemetryText(view));
       return true;
     }

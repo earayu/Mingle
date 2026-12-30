@@ -48,6 +48,7 @@ import {
   Group,
   GroupRow,
   HarnessIcon,
+  Input,
   PageHeader,
   PauseIcon,
   PlayIcon,
@@ -615,6 +616,9 @@ export const AgentPage = memo(function AgentPage({
                         {pauseFailure ? <p className="w-full text-caption text-red">{pauseFailure}</p> : null}
                       </GroupRow>
                       <TidyRow agent={agent} onChanged={onChanged} />
+                      {agent.maxLines !== undefined ? (
+                        <MaxLinesRow key={`l-${agent.id}`} agent={agent} max={agent.maxLines} />
+                      ) : null}
                       <ResetRow key={agent.id} agent={agent} busy={busy} disabled={switching} />
                       <DiagnosticsRow key={`d-${agent.id}`} agent={agent} />
                     </Group>
@@ -2034,6 +2038,76 @@ function TidyRow({ agent, onChanged }: { agent: AgentView; onChanged: () => unkn
       </label>
       {failure ? <p className="w-full text-caption text-red">{failure}</p> : null}
     </GroupRow>
+  );
+}
+
+/**
+ * How many long jobs it works on at once (docs/spec.md 4.13): a number, saved on Return or "Save",
+ * as the bot turn limit of a group is.
+ */
+function MaxLinesRow({ agent, max }: { agent: AgentView; max: number }) {
+  const { t } = useI18n();
+  const [saved, setSaved] = useState(max);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  useEffect(() => setSaved(max), [max]);
+  const changed = draft !== null && Number(draft) !== saved;
+  // Not a <form>: the settings page keeps forms for what opens in place (a variable, a handoff).
+  const save = async () => {
+    if (!changed || saving) return;
+    setSaving(true);
+    setFailure(null);
+    try {
+      setSaved((await api.setMaxLines(agent.id, Number(draft))).maxLines ?? Number(draft));
+      setDraft(null);
+    } catch (error) {
+      setFailure(errorText(t, error));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <div className="flex min-h-[52px] flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5">
+      <label htmlFor={`max-lines-${agent.id}`} className="flex min-w-0 flex-1 basis-56 flex-col">
+        <span>{t("agent.linesTitle")}</span>
+        <span className="text-caption text-ink2">{t("agent.linesBody", { name: agent.name })}</span>
+      </label>
+      <span className="flex shrink-0 items-center gap-2">
+        {changed ? (
+          <Button small disabled={saving} onClick={() => void save()}>
+            {t("agent.save")}
+          </Button>
+        ) : null}
+        <Input
+          id={`max-lines-${agent.id}`}
+          type="number"
+          min={1}
+          max={128}
+          step={1}
+          required
+          disabled={saving}
+          value={draft ?? saved}
+          className="w-20"
+          onChange={(e) => {
+            setDraft(e.target.value);
+            setFailure(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setDraft(null);
+            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void save();
+            }
+          }}
+        />
+      </span>
+      {failure ? (
+        <p role="alert" className="w-full text-caption text-red">
+          {failure}
+        </p>
+      ) : null}
+    </div>
   );
 }
 

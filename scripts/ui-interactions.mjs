@@ -62,6 +62,9 @@ const LOCALES = {
     groupListening: "Listening",
     groupTier: "Keeping up in a conversation",
     groupBotTurns: "Consecutive bot turns",
+    groupNote: "two lines at most",
+    groupNoteAdd: "Add a note",
+    linesTitle: "Things at the same time",
     standIn: "Handle mentions of me",
     standInWait: "When to step in",
     standInUnsupported: "can't see messages to you",
@@ -140,6 +143,9 @@ const LOCALES = {
     groupListening: "听消息",
     groupTier: "在聊时回得多快",
     groupBotTurns: "机器人连续唤醒上限",
+    groupNote: "two lines at most",
+    groupNoteAdd: "添加备注",
+    linesTitle: "同时做几件事",
     standIn: "有人 @ 我时替我处理",
     standInWait: "等多久介入",
     standInUnsupported: "看不到发给你的消息",
@@ -598,8 +604,15 @@ export async function reviewInteractions({
         await call((wanted) => document.body.textContent.includes(wanted), labels.groupBotTurns),
         "bot turn limit missing from the group page",
       );
+      // The agent's note on the group, at the end of its page (docs/spec.md 5.3 "聊天备注").
+      assert(
+        await call((wanted) => document.body.textContent.includes(wanted), labels.groupNote),
+        "group note missing from the group page",
+      );
       assert(await call(pageFits), "group page overflows horizontally");
       await shot(`${localeName}-${width}-group-page`);
+      await call(scrollToText, labels.groupNote);
+      await shot(`${localeName}-${width}-group-page-note`);
       // Handling mentions of the owner (docs/spec.md 4.2): on in this group, with its two rows.
       assert(
         await call(
@@ -610,7 +623,13 @@ export async function reviewInteractions({
         "stand-in switch or its rows missing",
       );
       await clickEl(await until("back button", backCenter, labels.settings));
+      await until("lines limit", scrollToText, labels.linesTitle);
+      await shot(`${localeName}-${width}-settings-lines`);
       const row = await until("group rows", groupRowCenter);
+      assert(
+        await call((wanted) => document.body.textContent.includes(wanted), labels.linesTitle),
+        "the lines limit is missing from the agent's settings",
+      );
       await shot(`${localeName}-${width}-settings-groups`);
       await clickEl(row);
       await until("group page from its row", groupPageShown, labels.groupListening, labels.groupTier);
@@ -625,6 +644,10 @@ export async function reviewInteractions({
       assert(
         await call((wait) => !document.body.textContent.includes(wait), labels.standInWait),
         "stand-in rows show while off",
+      );
+      assert(
+        await call((wanted) => document.body.textContent.includes(wanted), labels.groupNoteAdd),
+        "a group without a note offers no way to add one",
       );
       assert(await call(pageFits), "off group page overflows horizontally");
       await shot(`${localeName}-${width}-group-page-off`);
@@ -641,6 +664,13 @@ export async function reviewInteractions({
       );
       assert(await call(pageFits), "unsupported group page overflows horizontally");
       await shot(`${localeName}-${width}-group-page-unsupported`);
+    };
+    // Brings the innermost element showing this text to the middle of the screen, for a shot of it.
+    const scrollToText = (wanted) => {
+      const all = [...document.querySelectorAll("main *")].filter((el) => el.textContent.includes(wanted));
+      const el = all.find((one) => ![...one.children].some((child) => child.textContent.includes(wanted)));
+      el?.scrollIntoView({ block: "center" });
+      return Boolean(el);
     };
     const groupRowById = (id) => {
       const row = document.getElementById(id);

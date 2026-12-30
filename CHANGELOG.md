@@ -6,6 +6,11 @@ Releases are cut as described in [docs/releasing.md](docs/releasing.md).
 ## Unreleased
 
 - In the activity, a reply sent in the same instant as the message it answers (such as "Let me check with my owner first") no longer shows above that message.
+- An agent can now work on up to 32 long jobs at once instead of 3. Change the limit per agent (1–128) in **Settings → Running → Things at the same time**, with `mingle agent max-lines`, or ask the agent to. A job can now start from a chat, not only from a message (`mingle task run --chat`), a finished job no longer blocks starting a new one from the same message, and `mingle task stop` ends one.
+- Agents can now manage themselves from their session, when you ask them: name, role, brain, model, effort, tidy-up, ask-all, the job limit, environment variables (set and delete only; values are never shown), and their own tasks. They can also look up brains, models and usage, reconnect their own bots and switch the usage ping. Installing brains, adding or removing chat apps, pausing, resetting and deleting stay with you.
+- Each chat can carry a short note for the agent (up to 2 KB), such as "status reports here: two lines at most". Set it on a group's settings page, with `mingle chat note`, or let the agent keep it. The agent sees it the first time that chat comes up in a conversation.
+- A quoted reply now also settles what the same person sent just before it in that chat, so a screenshot followed by a question no longer leaves the screenshot unanswered. Messages from others are not affected.
+- `mingle whoami` hides finished tasks (`--all` shows them), `mingle reminder list` keeps each reminder to a short line (`--full` or `mingle reminder show` for everything), and `mingle reminder edit` changes a reminder in place.
 
 ## 0.4.29
 

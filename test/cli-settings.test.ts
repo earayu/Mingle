@@ -114,7 +114,7 @@ describe("mingle avatar", () => {
 });
 
 describe("an agent's own settings", () => {
-  it("shows its info and renames itself, but leaves its brain and life to the owner", async () => {
+  it("shows its info, renames itself and changes its brain, but leaves its life to the owner", async () => {
     const { r, env } = await session();
     const info = await runCliNode(env, ["agent", "info"]);
     expect(info.stdout).toContain("Alex (alex)");
@@ -128,11 +128,15 @@ describe("an agent's own settings", () => {
         headers: { authorization: `Bearer ${env.MINGLE_TOKEN}`, "content-type": "application/json" },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       });
-    expect((await call("PATCH", "/v1/agent/me", { harness: "codex" })).status).toBe(403);
-    expect((await call("PUT", "/v1/agent/me/env/FOO", { value: "x" })).status).toBe(403);
+    // What a person can do about it in the console, it can do too (MING-296): its brain, its variables.
+    expect((await call("PATCH", "/v1/agent/me", { model: "m-2" })).status).toBe(200);
+    expect(r.mingle.agent(r.agentId).model).toBe("m-2");
+    expect((await call("PUT", "/v1/agent/me/env/FOO", { value: "x" })).status).toBe(200);
+    // Its life stays with the owner.
     expect((await call("DELETE", "/v1/agent/me")).status).toBe(403);
     expect((await call("POST", "/v1/agent/me/pause")).status).toBe(403);
-    expect(r.mingle.agent(r.agentId).harness).toBe("scripted");
+    expect((await call("POST", "/v1/agent/me/reset")).status).toBe(403);
+    expect(r.mingle.agent(r.agentId).status).not.toBe("paused");
   });
 
   it("changes its group's settings and shows them in chat info", async () => {
@@ -290,7 +294,8 @@ describe("the owner's agent settings", () => {
     const top = await ownerCli(r, ["--help"]);
     expect(top.stdout).toContain('Run "mingle <group> --help"');
     for (const [group, line] of [
-      ["agent", "mingle agent env <agent> set <NAME>"],
+      ["agent", "mingle agent env [<agent>] set <NAME>"],
+      ["reminder", "mingle reminder edit <reminder>"],
       ["chat", "mingle chat stand-in <chat> on|off"],
       ["access", "mingle access allow <contact-or-chat>"],
       ["harness", "mingle harness usage <harness-id>"],
