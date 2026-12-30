@@ -763,11 +763,25 @@ export function createApi(mingle: Mingle): Hono<Env> {
       checkOutput = result.output;
       checkMatched = match ? result.matched === true : null;
     } else if (before?.check) {
+      let hash = before.check.hash;
+      // A new `--match` on a running check: run it once now, as `set` does, so the agent hears if the
+      // output already matches; that output becomes the baseline, so it is not told about it twice.
+      if (match !== null && match !== before.check.match) {
+        const result = await mingle.probeCheck(agent.id, before.check.command, match);
+        if (!result.ok)
+          throw new MingleError(
+            "check_failed",
+            `the check ${result.error}. Fix the command and edit the reminder again; it must exit 0`,
+          );
+        hash = result.hash;
+        checkOutput = result.output;
+        checkMatched = result.matched === true;
+      }
       check = {
         command: before.check.command,
         once: body.once ?? before.check.once,
         match,
-        hash: before.check.hash,
+        hash,
         until: body.for !== undefined ? checkUntil(body.for, now) : before.check.until,
       };
     }

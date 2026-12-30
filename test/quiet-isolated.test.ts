@@ -113,6 +113,10 @@ describe("reminders for always-on agents", () => {
       out.already = await set("Already there", "--every", "5m", "--check", "node state.js", "--match", "todo");
       out.broken = await set("x", "--every", "5m", "--check", "node state.js", "--match", "(oops");
       out.alone = await set("x", "--every", "5m", "--match", "done");
+      // A --match added to a running check by edit also says when the output already matches.
+      const plain = await set("Plain", "--every", "5m", "--check", "node state.js");
+      const plainId = /^set (\w+)/.exec(plain.stdout)?.[1] as string;
+      out.edited = await runCliNode(env, ["reminder", "edit", plainId, "--match", "todo"]);
       await runCli(env, ["message", "reply", id as string], "Will do.");
     });
     const { channel, mingle, agentId } = current;
@@ -133,6 +137,7 @@ describe("reminders for always-on agents", () => {
     expect(out.watch?.stdout).not.toContain("already matches");
     expect(out.already?.stdout).toContain("current output already matches /todo/");
     expect(out.broken?.stderr).toMatch(/^error: match_invalid/);
+    expect(out.edited?.stdout).toContain("current output already matches /todo/");
     expect(out.alone?.stderr).toMatch(/^error: check_required/);
     const watch = mingle.store.reminders(agentId).find((r) => r.body === "Tell them it merged");
     expect(watch?.check?.match).toBe("merged|closed");

@@ -11,6 +11,9 @@ Releases are cut as described in [docs/releasing.md](docs/releasing.md).
 - Each chat can carry a short note for the agent (up to 2 KB), such as "status reports here: two lines at most". Set it on a group's settings page, with `mingle chat note`, or let the agent keep it. The agent sees it the first time that chat comes up in a conversation.
 - A quoted reply now also settles what the same person sent just before it in that chat, so a screenshot followed by a question no longer leaves the screenshot unanswered. Messages from others are not affected.
 - `mingle whoami` hides finished tasks (`--all` shows them), `mingle reminder list` keeps each reminder to a short line (`--full` or `mingle reminder show` for everything), and `mingle reminder edit` changes a reminder in place.
+- Quiet hours: give an agent a nightly window (such as 00:30–08:30, local time) in **Settings → Running → Quiet hours**, with `mingle agent quiet`, or ask the agent to. Inside it, reminders wait until the window ends (a recurring one fires once then, not once per missed time) and what it only overhears in groups waits too; direct messages, @mentions, replies and reminders set with `--urgent` still reach it at once.
+- `mingle reminder set --isolated` runs a reminder in a one-off session instead of the agent's main conversation, so a half-hourly patrol that finds nothing no longer fills its context; it speaks only when something needs saying.
+- `mingle reminder set --check ... --match '<regex>'` wakes the agent only when the output changes into one that matches, so in-between states (such as an issue going from todo to in progress) no longer cost a turn.
 
 ## 0.4.29
 
