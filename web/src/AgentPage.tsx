@@ -616,6 +616,9 @@ export const AgentPage = memo(function AgentPage({
                         {pauseFailure ? <p className="w-full text-caption text-red">{pauseFailure}</p> : null}
                       </GroupRow>
                       <TidyRow agent={agent} onChanged={onChanged} />
+                      {agent.quietHours !== undefined ? (
+                        <QuietRow key={`q-${agent.id}`} agent={agent} window={agent.quietHours} />
+                      ) : null}
                       {agent.maxLines !== undefined ? (
                         <MaxLinesRow key={`l-${agent.id}`} agent={agent} max={agent.maxLines} />
                       ) : null}
@@ -2038,6 +2041,117 @@ function TidyRow({ agent, onChanged }: { agent: AgentView; onChanged: () => unkn
       </label>
       {failure ? <p className="w-full text-caption text-red">{failure}</p> : null}
     </GroupRow>
+  );
+}
+
+/** Where quiet hours start when the owner first turns them on. */
+const QUIET_DEFAULT = "23:00-08:00";
+
+/**
+ * Quiet hours (docs/spec.md 4.6): one switch; when on, the window's start and end appear in the same
+ * row, saved on Return or "Save", as the lines limit is. Off, it takes one line. Plain 24-hour
+ * `HH:MM` fields rather than the browser's time picker, which follows the OS locale (AM/PM in a
+ * Chinese console) instead of the console's language.
+ */
+function QuietRow({ agent, window }: { agent: AgentView; window: string | null }) {
+  const { t } = useI18n();
+  const [saved, setSaved] = useState(window);
+  const [draft, setDraft] = useState<{ start: string; end: string } | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  useEffect(() => setSaved(window), [window]);
+  const [savedStart = "", savedEnd = ""] = (saved ?? QUIET_DEFAULT).split("-");
+  const start = draft?.start ?? savedStart;
+  const end = draft?.end ?? savedEnd;
+  const changed = draft !== null && `${start}-${end}` !== saved;
+  const put = async (next: string | null) => {
+    setSaving(true);
+    setFailure(null);
+    try {
+      setSaved((await api.setQuietHours(agent.id, next)).quietHours ?? null);
+      setDraft(null);
+    } catch (error) {
+      setFailure(errorText(t, error));
+    } finally {
+      setSaving(false);
+    }
+  };
+  const save = () => {
+    if (changed && !saving && start && end) void put(`${start}-${end}`);
+  };
+  const keys = (e: React.KeyboardEvent) => {
+    if (e.key === "Escape") setDraft(null);
+    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      save();
+    }
+  };
+  const id = `quiet-${agent.id}`;
+  return (
+    <div className="flex min-h-[52px] flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2.5">
+      <label htmlFor={id} className="flex min-w-0 flex-1 basis-56 cursor-pointer flex-col">
+        <span>{t("agent.quietTitle")}</span>
+        <span className="text-caption text-ink2">{t("agent.quietBody", { name: agent.name })}</span>
+      </label>
+      <span className="flex shrink-0 items-center gap-2">
+        {saved !== null ? (
+          <>
+            {changed ? (
+              <Button small disabled={saving} onClick={save}>
+                {t("agent.save")}
+              </Button>
+            ) : null}
+            <span className="text-caption text-ink2">{t("agent.quietFrom")}</span>
+            <Input
+              aria-label={`${t("agent.quietTitle")} ${t("agent.quietFrom")}`}
+              inputMode="numeric"
+              maxLength={5}
+              size={5}
+              placeholder="HH:MM"
+              required
+              disabled={saving}
+              value={start}
+              className="w-20 min-w-0 text-center tabular-nums"
+              onChange={(e) => {
+                setDraft({ start: e.target.value, end });
+                setFailure(null);
+              }}
+              onKeyDown={keys}
+            />
+            <span className="text-caption text-ink2">{t("agent.quietTo")}</span>
+            <Input
+              aria-label={`${t("agent.quietTitle")} ${t("agent.quietTo")}`}
+              inputMode="numeric"
+              maxLength={5}
+              size={5}
+              placeholder="HH:MM"
+              required
+              disabled={saving}
+              value={end}
+              className="w-20 min-w-0 text-center tabular-nums"
+              onChange={(e) => {
+                setDraft({ start, end: e.target.value });
+                setFailure(null);
+              }}
+              onKeyDown={keys}
+            />
+          </>
+        ) : null}
+        <input
+          id={id}
+          type="checkbox"
+          className="size-4 shrink-0 accent-[var(--accent-btn)]"
+          checked={saved !== null}
+          disabled={saving}
+          onChange={(e) => void put(e.target.checked ? QUIET_DEFAULT : null)}
+        />
+      </span>
+      {failure ? (
+        <p role="alert" className="w-full text-caption text-red">
+          {failure}
+        </p>
+      ) : null}
+    </div>
   );
 }
 

@@ -204,6 +204,8 @@ export interface AgentView {
   tidy: boolean;
   /** How many things it works on at the same time (docs/spec.md 4.13); absent on older hosts. */
   maxLines?: number;
+  /** Quiet hours, `HH:MM-HH:MM` in the host's local time, or null (docs/spec.md 4.6); absent on older hosts. */
+  quietHours?: string | null;
   requests: AccessRequest[];
   /** Things under way at once besides talking: its lines working or waiting their turn (docs/spec.md 4.13). */
   doing: number;
@@ -704,6 +706,9 @@ export const api = {
   setAskAll: (id: string, on: boolean) => call<AgentView>("PUT", `/v1/admin/agents/${id}/ask-all`, { on }),
   setTidy: (id: string, on: boolean) => call<AgentView>("PUT", `/v1/admin/agents/${id}/tidy`, { on }),
   setMaxLines: (id: string, max: number) => call<AgentView>("PUT", `/v1/admin/agents/${id}/max-lines`, { max }),
+  /** `HH:MM-HH:MM`, or null to turn quiet hours off. */
+  setQuietHours: (id: string, window: string | null) =>
+    call<AgentView>("PUT", `/v1/admin/agents/${id}/quiet`, { window }),
   /** Null or empty removes it. */
   setChatNote: (id: string, chatId: string, note: string | null) =>
     call<{ chat: string; note: string | null }>("PUT", `/v1/admin/agents/${id}/chats/${chatId}/note`, { note }),

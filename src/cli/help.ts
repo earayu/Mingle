@@ -41,6 +41,7 @@ Settings, inside a session for the agent itself, or for any agent with --agent <
   mingle agent info | rename | role        who it is
   mingle agent harness | model | effort    what it runs on
   mingle agent tidy | ask-all | max-lines  its daily tidy-up, who may reach it, lines at the same time
+  mingle agent quiet                       its quiet hours
   mingle agent env list | set | delete     its environment variables, by name; values are never shown
   mingle chat listen | tier | stand-in | progress | bot-limit | note
                                            a chat's settings
@@ -72,6 +73,11 @@ const GROUPS: Record<string, string> = {
   mingle agent max-lines [<agent>] [<1-128>]
                                            lines it runs at the same time (default 32); more wait their
                                            turn. Without a number: the current limit
+  mingle agent quiet [<agent>] [<HH:MM-HH:MM>|off]
+                                           quiet hours in local time (may cross midnight, e.g. 23:00-07:00):
+                                           reminders that are not --urgent, and what is only overheard in
+                                           groups, wait until they end. Direct messages, @mentions and
+                                           replies still come at once. Without a value: the current setting
   mingle agent order <agent> <agent> ...   the order in the console's sidebar
   mingle agent env [<agent>] list          names only; values are never shown
   mingle agent env [<agent>] set <NAME>    the value on standard input, so it stays out of shell history
@@ -151,14 +157,22 @@ const GROUPS: Record<string, string> = {
   reminder: `mingle reminder: wake the agent later, on a schedule, or when a command's output changes.
 
   mingle reminder set "<text>" --in 6h | --at <time> | --every daily@09:00 [--chat <chat> | --from <msg>]
-                       [--check <command> [--once] [--for 7d|forever]]
+                       [--check <command> [--once] [--for 7d|forever] [--match <regex>]] [--isolated] [--urgent]
   mingle reminder list [--full]            one line each; --full shows the whole text and check
   mingle reminder show <reminder>          one reminder in full
   mingle reminder edit <reminder> ["<text>" | --text-stdin] [--in | --at | --every ...] [--chat | --from ...]
-                       [--check <command>] [--once] [--for ...]
+                       [--check <command>] [--once] [--for ...] [--match <regex> | --no-match]
+                       [--isolated | --no-isolated] [--urgent | --no-urgent]
                                            change it in place, keeping its ID; what is left out stays
   mingle reminder snooze <reminder> --by 2h
-  mingle reminder cancel <reminder>`,
+  mingle reminder cancel <reminder>
+
+  --match <regex>   with --check: fire only when the output changes into one that matches (a JavaScript
+                    regular expression, no slashes, up to 500 characters); other changes only move the
+                    baseline. A failing or expired check is told either way
+  --isolated        fire in a one-off session of its own, apart from the main conversation; for frequent
+                    patrols that usually find nothing to report. Send what needs saying from that round
+  --urgent          fire on time even during quiet hours ("mingle agent quiet")`,
 
   whoami: `mingle whoami: who the agent is, its chat apps, and the work under way.
 

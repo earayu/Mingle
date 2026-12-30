@@ -113,6 +113,7 @@ interface AgentView {
   askAll: boolean;
   tidy: boolean;
   maxLines: number;
+  quietHours?: string | null;
   home: string;
   connections: { id: string; platform: string; bot: string | null; state: string; owner: boolean }[];
 }
@@ -128,6 +129,7 @@ function agentInfo(a: AgentView): string {
     `ask before anyone new reaches it, on every chat app: ${yes(a.askAll)}`,
     `daily memory tidy-up: ${yes(a.tidy)}`,
     `lines at the same time: up to ${a.maxLines}`,
+    `quiet hours: ${a.quietHours ?? "off"}`,
     `home: ${a.home}`,
     ...(a.connections.length
       ? a.connections.map(
@@ -214,6 +216,24 @@ async function agentCommand(action: string | undefined, args: string[], flags: F
         rest[0] === undefined
           ? `up to ${agent.maxLines} lines at the same time; more wait their turn`
           : `up to ${agent.maxLines} lines at the same time from now on; more wait their turn`,
+      );
+      return true;
+    }
+    case "quiet": {
+      const usage = "usage: mingle agent quiet [<agent>] [<HH:MM-HH:MM>|off]";
+      const value = (v: string | undefined) =>
+        v !== undefined && (v === "off" || /^\d{1,2}:\d{2}-\d{1,2}:\d{2}$/.test(v));
+      const self = args.length === 0 || (args.length === 1 && value(args[0]));
+      const { call, base, rest } = target(args, flags, self, usage);
+      if (rest[0] !== undefined && !value(rest[0])) throw new CliError("quiet_invalid", usage);
+      const agent =
+        rest[0] === undefined
+          ? await call<AgentView>("GET", base)
+          : await call<AgentView>("PUT", `${base}/quiet`, { window: rest[0] === "off" ? null : rest[0] });
+      print({ quietHours: agent.quietHours ?? null }, () =>
+        agent.quietHours
+          ? `quiet hours ${agent.quietHours} (local time): reminders that are not --urgent and what is only overheard in groups wait until they end; direct messages, @mentions and replies still come at once`
+          : "no quiet hours",
       );
       return true;
     }

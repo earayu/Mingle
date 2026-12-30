@@ -389,7 +389,7 @@ Devin ACP 和 CodeBuddy ACP 都把完整的 shell 命令放在 `terminal/create`
 - **内容**：一条 `[mingle]` 系统消息：没人在等；回顾上次整理以来发生的事（自己的会话、`message read` / `search`、任务和提醒列表）；更新 `MEMORY.md` 和 `notes/`：记下以后用得着又查不回来的（决定、偏好、谁负责什么、事情做到哪、下一步），已完成的标完成，被推翻或不再成立的删掉，记下跨多次对话才看得出的规律；`MEMORY.md` 保持索引，细节进 `notes/`；删之前对照当前来源核实；不发任何消息。改什么由 Agent 判断，Mingle 不替它改文件。
 - **记录**：开始前把时间写进 `agents.tidy_at`（迁移 024），这一轮失败也不当天重试，重启后照样有效。
 - **开关**：`agents.tidy`，默认打开。控制台"设置 → 运行"里一个勾选项"每天整理记忆"，说明它不在聊天里说话、每次用一轮额度（`PUT /v1/admin/agents/:id/tidy`，参数 `{ on }`，返回 Agent 详情）。
-- **不做**：整理结果的展示和差异对比、可配置的时间和频率、免打扰时段。需要时再加。
+- **不做**：整理结果的展示和差异对比、可配置的时间和频率。整理本身不发消息，免打扰时段（4.6）里照常进行。
 
 ### 4.6 任务与提醒
 
@@ -398,12 +398,12 @@ Devin ACP 和 CodeBuddy ACP 都把完整的 shell 命令放在 `terminal/create`
 - 提醒可以挂在一条消息上（`--from <消息ID>`，存为 `reminders.source_message_id`），聊天由这条消息决定。到点时系统消息在正文下方用 `> ` 引用原消息（消息头加正文，正文超过 500 字截断），Agent 用 `message reply` 回到那条消息，群里看得出它在回哪件事。原消息被删除时只发提醒本身。
 - 到点了但事情还没好（"天气还没出来"），Agent 用 `snooze` 推迟，而不是再建一个。推迟从现在算起：一次性提醒改 `next_fire_at`；周期提醒只把下一次改到那个时间，触发后照原规则继续。
 - 每次触发记下 `last_fired_at`，控制台的提醒列表显示"上次触发"。
-- 不提供修改提醒的命令，取消再新建即可，少一套参数校验。
+- 修改提醒用 `reminder edit`，原地改、ID 不变（5.3）。
 
 **带检查的提醒：先用脚本看一眼，有变化才叫醒 Agent（MING-115）。** "PR 的 CI 跑完了告诉我""这个页面更新了告诉我""某某发布新版本了告诉我"，原来只能用周期提醒实现：每次到点都开一轮，Agent 跑一遍命令，多数时候发现没变化，白花一轮额度。一个 Agent 盯着几件事、每几分钟看一次，一天就是几百轮。现在提醒可以带一条检查命令，由 Mingle 在本机按周期执行，输出变了才把提醒交给 Agent。
 
 - **是提醒的一种，不是新对象。** `mingle reminder set <到时要做的事> --every 5m --check '<命令>'`。`list`、`snooze`、`cancel`、`--from`、`--chat`、控制台的提醒列表和取消、暂停时不触发都沿用提醒。`--check` 只能和 `--every` 一起用；加 `--once` 时第一次触发后就结束（"CI 跑完告诉我一次"），不加时每次变化都触发（"页面每次更新都告诉我"）。
-- **触发条件只有一条：标准输出变了。** 不提供表达式、比较运算或正则，条件写在命令里（`gh pr view 141 --json statusCheckRollup --jq '…'`、`curl -s <url> | shasum`、`gh release view -R o/r --json tagName -q .tagName`；指南里给了一条把 statusCheckRollup 折成 `waiting`/`finished` 的 jq 表达式）。比较的是去掉首尾空白后的全文的 SHA-256，只存 `check_hash`：输出本身不落库也不进列表，设置响应里带一次（`checkOutput`），变化触发时把当时输出（截到 1500 字）随 `check=changed` 交给 Agent。
+- **触发条件：标准输出变了；可以再加一个正则（`--match`，见下文）。** 不提供表达式或比较运算，条件写在命令里（`gh pr view 141 --json statusCheckRollup --jq '…'`、`curl -s <url> | shasum`、`gh release view -R o/r --json tagName -q .tagName`；指南里给了一条把 statusCheckRollup 折成 `waiting`/`finished` 的 jq 表达式）。比较的是去掉首尾空白后的全文的 SHA-256，只存 `check_hash`：输出本身不落库也不进列表，设置响应里带一次（`checkOutput`），变化触发时把当时输出（截到 1500 字）随 `check=changed` 交给 Agent。
 - **设置时先跑一次。** `reminder set` 同步执行一次命令，哈希作为基线存下，输出只在这次响应里打印给 Agent。这样命令写错（非零退出、超时）当场报 `check_failed`（带退出码；标准错误一律丢弃），提醒不建；条件在设置时已经成立（CI 已经跑完）Agent 也立刻看得到，不会等一个永远不来的变化。这次探测同样计入"在跑的检查"：Agent 被暂停、删除或 Mingle 停止时它被中止，被中止的探测一定失败，不会注册出提醒。
 - **执行**：shell 运行（POSIX 用 `/bin/sh`，Windows 用 `cmd.exe`），工作目录是 Agent 的主目录，环境是固定白名单（`PATH`、`HOME`、`USER`、`SHELL`、`LANG`/`LC_*`、`TZ`、`TMPDIR` 等；Windows 再加 `SystemRoot`、`ComSpec`、`PATHEXT`、`USERPROFILE` 等，名字大小写不敏感）——不继承 Mingle 进程环境的其余部分（代理变量可能带密码，`*_KEY`/`*_TOKEN` 是凭据），也不读 Agent 的环境变量（4.9）。这不是沙箱：工具仍可用 `HOME` 下自己的登录态；命令里不要写内联凭据，输出只打印不敏感的值。标准错误被丢弃，失败原因只有"超时/输出过大/被取消/无法启动/退出码 N"这类固定字符串。超时 60 秒；结束时整棵进程树被杀掉（POSIX 进程组 `SIGKILL`；Windows 只对启动的那个还在运行的 PID 跑 `taskkill /PID <pid> /T /F`，从系统目录解析，taskkill 不可用时退回直接杀子进程，自己脱离出去的子孙尽力而为），后代占着管道也不会让一次检查永远不落回来（kill 后宽限片刻即返回）。标准输出超过 1 MiB 按失败处理。同一条提醒上一次检查还没结束时，这一次跳过。周期至少 1 分钟（`check_too_often`）。取消提醒（CLI 或控制台）、暂停或删除 Agent、Mingle 停止，都会中止它在跑的检查；暂停在恢复前同样不执行检查。远端 Agent 的检查在远端执行，和提醒一样。
 - **到点时**：先按规则算出下一次时间写回（不改 `last_fired_at`），再在后台执行。结果回来时重新读这条提醒，已被取消、暂停、过了期限或运行已被中止就丢弃（迟到的结果不能复活它，也不能在期限后补一次变化）。输出没变：什么都不做，只记 `last_checked_at`。输出变了：更新基线哈希和 `last_fired_at`，像普通提醒一样进入 Agent 会话，消息头多一个 `check=changed`，正文后附 `Check output now:`（截到 1500 字）；`--once` 的提醒随之结束。Agent 暂停或没有运行时不更新基线，恢复后的下一次检查还会发现这次变化。`--from` 的引用在变化、连续失败、到期三种事件里都一样带。
@@ -413,6 +413,28 @@ Devin ACP 和 CodeBuddy ACP 都把完整的 shell 命令放在 `terminal/create`
 - **不另起 `mingle watch`**：同一件事两个名字，Agent 要多记一套，CLI 也要保持小（5.3）。指南里的小节标题用"等某件事发生变化"，Agent 按意图找得到。
 - **控制台**：任务和提醒行首带状态点（正常/完成绿点、进行中呼吸绿点、等回复或单次检查失败琥珀点、出错或连续检查失败红点、待办/尚未触发灰点）；带检查的提醒在时间行补出"上次检查"，下方显示检查命令（等宽、单行截断，悬停看全文），检查失败时在命令下方直接露出一行脱敏失败原因（1~2 次琥珀字，连续 3 次及以上红字并行尾显示"检查失败"）。控制台不提供新建或编辑，和提醒一致。
 - **为什么不做 webhook 或单独的"监听器"对象**：webhook 需要公网地址（违背 1.4）；GitHub 上被 @ 已经由 6.7 的轮询覆盖。另起一个对象要多一套命令、表和界面，而"到点看一眼、有事叫我"本来就是提醒的语义。让 Agent 自己在后台跑脚本也不行：harness 进程重启就没了，owner 看不到也停不掉，而且脚本发现变化后没有正当的办法叫醒 Agent。
+
+**只在到达目标状态时叫醒：`--check --match <正则>`（MING-297）。** 只看"输出变了"时，工单从 `todo` 变 `in_progress` 这类中间态也会叫醒 Agent，白花一轮。
+
+- `reminder set / edit` 加 `--match <正则>`，只能和 `--check` 一起用（否则 `check_required`）。JavaScript 正则，不带斜杠和标志，去掉首尾空白后最长 500 字（`match_too_long`），编译不过报 `match_invalid` 并给出写法；`edit --no-match` 去掉。存在 `reminders.check_match`（迁移 045）。
+- **语义**：命令成功、输出（去首尾空白后的全文）和基线不同，且 `new RegExp(match).test(输出)` 为真，才交给 Agent；输出变成不匹配的中间态时只把它记为新基线、不叫醒。这样"上次的值已经通知过（或设置时就看到了）"等价于"输出和基线相同"，从中间态 B 跳到目标态 C 一定是一次变化，不会漏；在 C 上停着不会重复叫醒。`--once` 在第一次命中时结束。Agent 暂停、没有运行时或在免打扰中时连基线也不动，恢复后照样发现。
+- **设置时**：首次试跑的输出已经匹配时，响应带 `checkMatched: true`，CLI 多打一行 `current output already matches /…/`，Agent 立即决定要不要现在处理。
+- `check=failing`（连续 3 次失败）和 `check=expired`（到期）照常交给 Agent，不受 `--match` 影响。
+
+**独立回合：`--isolated`（MING-297）。** 每 30 分钟一次的例行巡检哪怕一切正常，也会把整轮对话写进主会话，几小时就逼出上下文压缩。
+
+- `reminder set / edit --isolated`（`edit --no-isolated` 改回），存在 `reminders.isolated`（迁移 045）；`reminder list / show` 行尾标 `[isolated]`。
+- **到点（或检查命中、失败、到期）时不进主会话**：开一个一次性的会话执行这一轮（`src/core/rounds.ts`）。还是同一个 Agent：同一份指南（和主会话同源生成）、工作目录是主目录（读得到 `MEMORY.md`、`notes/`），消息头和普通提醒一样（含 `--from` 的引用），关联聊天的备注直接附上，前面一行 `[mingle]` 说明这是独立回合、无事可报就直接结束、要说话自己 `message send / reply`。它有自己的 CLI 令牌，权限和主会话相同，这一轮结束即作废。
+- **一轮即止**：`resume` 为空，回合结束就关闭会话，不续接、不留任务，后台命令随会话一起停。一切正常时主会话上下文零增长。
+- **托管**：和线共用 Agent 的上限（同时最多 `max_lines` 个独立回合，多的排队）；同一条提醒上一轮还没结束时这一轮跳过；和主会话同样的 `STALL_MS` 无进展超时（中止并关闭）；`/stop`、暂停、删除、Mingle 停止都中止并关闭它，不留孤儿进程。暂停或没有运行时的 Agent 不开独立回合。
+- **不做**：独立回合的结果回传主会话、子 Agent 汇报管线。需要让主会话知道的，回合里自己写进 `MEMORY.md` 或发消息。
+
+**免打扰时段：Agent 级 Quiet hours（MING-297）。** 只靠模型在 `MEMORY.md` 里记"00:30–08:30 别发消息"，上下文一压缩或碰上写死"发群汇报"的提醒就会半夜响。Mingle 从唤醒源头延后，不拦截、不排队外发消息，`outbox` 状态机不变。
+
+- **设置**：`agents.quiet_hours`（迁移 045），`HH:MM-HH:MM`，按本机时区解释，可以跨午夜（`23:00-08:00`）也可以在同一天（`12:30-14:00`），起止相同报 `quiet_invalid`；默认 `NULL`（关）。控制台 Agent 设置页"运行"里一行开关，打开后行内出现起止时间（`PUT /v1/admin/agents/:id/quiet`，参数 `{ window }`，`null` 关闭，返回 Agent 详情；`PATCH` 也接受 `quietHours`）。CLI `mingle agent quiet [<agent>] [<HH:MM-HH:MM>|off]`，会话内不带 `<agent>` 改的是自己（`SELF_ROUTES` 放行 `PUT quiet`），`agent info` 和 `whoami` 显示当前设置。
+- **静默期延后的**：没加 `--urgent` 的提醒（普通、`--isolated`、带检查的）到点时不触发，下一次时间改成本次静默结束时刻；周期提醒在窗口里多次到点也只在结束时触发一次，之后按原规则继续。带检查的提醒在窗口里不跑检查，窗口开始前开跑、窗口里才回来的结果丢弃（基线不动）；期限在窗口里到了，结束时再说 `check=expired`。群里纯旁听（慢速、跟随的旁听段）的交付推迟到窗口结束，届时合成一段按常规节奏交付。
+- **不延后的**：`--urgent` 的提醒（`reminder set / edit --urgent`，`edit --no-urgent`，存在 `reminders.urgent`）准点触发；有人私聊 Agent、在群里 @ 它或回复它，以及它正在进行的对话（快速旁听、插话），一律立即处理；每天整理记忆照常（它不发消息）。
+- **为什么不拦外发**：拦截已经决定要发的消息需要一套暂存、过期和放行规则，和 `outbox` 的重试状态机交织，出了问题 owner 看不出消息在哪。管住唤醒源头更薄：Agent 没被叫醒就不会发。
 
 **owner 在控制台停掉（MING-75）。** 任务和提醒仍然只由 Agent 创建，控制台不提供新建或编辑；但 owner 要能停掉不需要的，不必在聊天里求 Agent，Agent 暂停、会话卡住或离线时也一样。
 
@@ -859,10 +881,10 @@ MSG
 
 | 命令 | 作用 |
 |---|---|
-| `mingle reminder set <内容>` | `--in 30m`、`--at <时间>` 或 `--every daily@09:00`；`--from <消息ID>` 挂到一条消息上，到点时引用它；只记聊天时用 `--chat <聊天ID>`；`--every 5m --check '<命令>'` 由 Mingle 按周期执行命令，输出变了才触发，`--once` 触发一次后结束，`--for 3d` 设检查期限（默认 7 天，最长 `90d`，或 `--for forever` 永久有效，4.6） |
+| `mingle reminder set <内容>` | `--in 30m`、`--at <时间>` 或 `--every daily@09:00`；`--from <消息ID>` 挂到一条消息上，到点时引用它；只记聊天时用 `--chat <聊天ID>`；`--every 5m --check '<命令>'` 由 Mingle 按周期执行命令，输出变了才触发，`--once` 触发一次后结束，`--for 3d` 设检查期限（默认 7 天，最长 `90d`，或 `--for forever` 永久有效），`--match <正则>` 只在变成匹配的输出时触发；`--isolated` 在一次性独立回合里执行；`--urgent` 不受免打扰时段延后（4.6） |
 | `mingle reminder list` | 列出提醒，一条一行：内容和检查命令各压成一行、最多 80 字；`--full` 显示完整多行内容和检查 |
 | `mingle reminder show <提醒ID>` | 一条提醒的全部内容和检查 |
-| `mingle reminder edit <提醒ID>` | 原地修改，ID 不变：内容（位置参数或 `--text-stdin`）、`--in / --at / --every`、`--chat / --from`、`--check / --once / --for`；没给的保持原样（时间也不重算）。换了检查命令会先跑一次、显示新基线，失败计数清零（`PATCH /v1/agent/reminders/:id`，MING-296） |
+| `mingle reminder edit <提醒ID>` | 原地修改，ID 不变：内容（位置参数或 `--text-stdin`）、`--in / --at / --every`、`--chat / --from`、`--check / --once / --for`、`--match / --no-match`、`--isolated / --no-isolated`、`--urgent / --no-urgent`；没给的保持原样（时间也不重算）。换了检查命令会先跑一次、显示新基线，失败计数清零（`PATCH /v1/agent/reminders/:id`，MING-296） |
 | `mingle reminder snooze <提醒ID> --by 2h` | 推迟到从现在起的 `--by` 之后；周期提醒只推迟下一次 |
 | `mingle reminder cancel <提醒ID>` | 取消 |
 
@@ -877,7 +899,7 @@ MSG
 
 控制台能改的，`mingle` 都能改，Agent 也能用它管理 Mingle。命令按作用对象走两条路：
 
-- **Agent 自身的设置：人能在控制台对它做的，它在会话里都能做（MING-296，维护者批准）。** Mingle 更多是给 Agent 用的：Agent 受 owner 之托调自己的模型、思考强度或查额度时，原来在 Remote SSH 主机上（没有本机 `runtime.json`）被 `owner_only` 拦死。在会话内不带 `--agent` 时用令牌走 `/v1/agent/me/*`（头像另有 `PUT / DELETE /v1/agent/avatar`，请求体是图片原始字节），不需要写自己是谁；跑在 Remote SSH 主机上的 Agent 只有 HTTP，也能用。服务端把这些请求转到 `/v1/admin/agents/<它自己>/*` 的同一处理，只放行白名单（`SELF_ROUTES`）里的路径：`GET` 详情；`PATCH` 改 `name`、`role`、`harness`、`model`、`effort`、`tidy`、`askAll`、`maxLines`（别的键报 `owner_only`）；`PUT role|tidy|ask-all|max-lines`；头像；`GET groups|access|needs|chats/<聊天>`；聊天设置（`listen`、`hearing`、`stand-in`、`group-progress`、`bot-turn-limit`、`note`）；准入；`messages/retry|ignore`；自己的任务 `GET tasks/<任务>`、`POST tasks/<任务>/retry|stop`；环境变量 `GET env`（只有名字）、`PUT|DELETE env/<名字>`。**环境变量只能写、删，没有任何读明文值的接口**，值不会流进对话日志（第 4 条约束不变）。
+- **Agent 自身的设置：人能在控制台对它做的，它在会话里都能做（MING-296，维护者批准）。** Mingle 更多是给 Agent 用的：Agent 受 owner 之托调自己的模型、思考强度或查额度时，原来在 Remote SSH 主机上（没有本机 `runtime.json`）被 `owner_only` 拦死。在会话内不带 `--agent` 时用令牌走 `/v1/agent/me/*`（头像另有 `PUT / DELETE /v1/agent/avatar`，请求体是图片原始字节），不需要写自己是谁；跑在 Remote SSH 主机上的 Agent 只有 HTTP，也能用。服务端把这些请求转到 `/v1/admin/agents/<它自己>/*` 的同一处理，只放行白名单（`SELF_ROUTES`）里的路径：`GET` 详情；`PATCH` 改 `name`、`role`、`harness`、`model`、`effort`、`tidy`、`askAll`、`maxLines`、`quietHours`（别的键报 `owner_only`）；`PUT role|tidy|ask-all|max-lines|quiet`；头像；`GET groups|access|needs|chats/<聊天>`；聊天设置（`listen`、`hearing`、`stand-in`、`group-progress`、`bot-turn-limit`、`note`）；准入；`messages/retry|ignore`；自己的任务 `GET tasks/<任务>`、`POST tasks/<任务>/retry|stop`；环境变量 `GET env`（只有名字）、`PUT|DELETE env/<名字>`。**环境变量只能写、删，没有任何读明文值的接口**，值不会流进对话日志（第 4 条约束不变）。
 - **大脑、连接和心跳**：不属于某个 Agent 的 owner 路由，Agent 在会话里经 `/v1/agent/owner/*` 用同一处理，只放行白名单（`OWNER_ROUTES`）：`GET harnesses`、`harnesses/<id>/models`、`brains`、`brains/<id>/usage|sign-in|update`，`GET|PUT telemetry`，以及 `POST connections/<连接>/reconnect`（只限它自己的连接，别人的报 `not_found`）。CLI 在会话内（有 `MINGLE_TOKEN`）自动走这条路，所以 `mingle harnesses`、`harness models|usage`、`connections`（会话内列自己的）、`reconnect`、`telemetry` 在本机和 SSH 主机上都能用。安装、升级、登录大脑，增删连接，暂停 / 重置 / 删除 Agent，SSH 主机和代理仍只认 admin 令牌，越权报 `owner_only`。线（4.13）只能读，写入照旧报 `line_out_of_scope`。
 - **全局和跨 Agent 的管理**：读本机 `runtime.json` 里的 admin 令牌走 `/v1/admin/*`。会话外用、或带 `--agent <agent>` 时，上面的自身设置也走这条路。远端 Agent 的 ID 带主机前缀，经 `remoteGateway` 转到那台主机。
 
@@ -887,7 +909,7 @@ MSG
 | `mingle agent info [<agent>]`、`agent rename [<agent>] "<名字>"` | 详情（名字、slug、头像、大脑、模型、effort、状态、两个开关、主目录、连接）和改名；会话内省略 `<agent>` 指自己 |
 | `mingle agent harness [<agent>] <id> [--model] [--effort]`、`agent model [<agent>] <模型\|default>`、`agent effort [<agent>] <档位\|default>` | 换大脑（没给 `--model` 时回到默认模型）、改模型、改思考强度；会话内省略 `<agent>` 指自己 |
 | `mingle agent role [<agent>]` | 用标准输入替换 ROLE.md；会话内省略 `<agent>` 指自己 |
-| `mingle agent tidy\|ask-all [<agent>] on\|off`、`agent max-lines [<agent>] [<1-128>]`、`agent order <agent...>` | 每日整理记忆、所有渠道都先问 owner、同时几条线（不给数字时显示当前值，4.13）、侧栏顺序（没列到的排在后面，顺序不变） |
+| `mingle agent tidy\|ask-all [<agent>] on\|off`、`agent max-lines [<agent>] [<1-128>]`、`agent quiet [<agent>] [<HH:MM-HH:MM>\|off]`、`agent order <agent...>` | 每日整理记忆、所有渠道都先问 owner、同时几条线（不给数字时显示当前值，4.13）、免打扰时段（不给值时显示当前设置，4.6）、侧栏顺序（没列到的排在后面，顺序不变） |
 | `mingle agent env [<agent>] list \| set <NAME> \| delete <NAME>` | 环境变量（4.4）。`list` 只有名字、更新时间、是否缺值；`set` 的值只从标准输入读，不进 shell 历史和 `ps`，输出不回显；会话内省略 `<agent>` 指自己 |
 | `mingle chat listen\|tier\|stand-in\|progress\|bot-limit\|note <聊天> ...` | 聊天设置（4.2）。`note` 是聊天备注（见 5.3"聊天"）；其余是群设置：听所有的话、旁听档位（`default` 跟随群人数）、替我处理（`--wait 15s\|10m\|2h`、`--mode ask\|answer`，开着时可以只改其一）、处理进度消息、机器人连续轮次上限 1–100。`chat info` 列出全部当前值，`chat hear <聊天> --default --agent <agent>` 是 owner 把节奏恢复默认 |
 | `mingle access list \| allow\|decline\|revoke <联系人或聊天ID>` | 准入（4.7）：等待中、已允许、已拒绝；`c` 开头的是群，其余是联系人。`revoke` 即把已允许的改成拒绝 |

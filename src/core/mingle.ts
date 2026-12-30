@@ -101,7 +101,9 @@ import { renderManual } from "./manual.ts";
 import { Outbox, type SendReport } from "./outbox.ts";
 import type { Paths } from "./paths.ts";
 import { NOTE_MAX_BYTES } from "./people.ts";
+import { quietUntil } from "./quiet.ts";
 import { Remotes, type RemoteTransport } from "./remotes.ts";
+import { Rounds } from "./rounds.ts";
 import { AgentRuntime, type FailureInfo, type TextTrack } from "./runtime.ts";
 import { nextFire } from "./schedule.ts";
 import {
@@ -348,6 +350,10 @@ export class Mingle {
   private readonly lineTokens = new Map<string, { agentId: string; taskId: string }>();
   /** The agents' lines: tasks worked on in sessions of their own. */
   readonly lines: Lines;
+  /** CLI tokens of isolated rounds (docs/spec.md 4.6): each speaks for its agent, for one round. */
+  private readonly roundTokens = new Map<string, { agentId: string; roundId: string }>();
+  /** Isolated rounds: reminders set with `--isolated`, each in a one-off session. */
+  readonly rounds: Rounds;
   private reminderTimer: NodeJS.Timeout | undefined;
   /** Fires the next group mention of an owner that comes due (docs/spec.md 4.2 "替我处理"). */
   private standInTimer: NodeJS.Timeout | undefined;
@@ -483,6 +489,25 @@ export class Mingle {
       onSettled: (taskId, outcome) => {
         for (const id of this.replies.openForScope(lineScope(taskId))) this.replies.settle(id, outcome);
       },
+      log: (line) => this.log(line),
+    });
+    this.rounds = new Rounds({
+      store: this.store,
+      harness: options.harness,
+      homeDir: (agent) => this.homeDir(agent),
+      manual: (agent, envNames) => renderManual(agent.name, readRole(this.homeDir(agent)), process.platform, envNames),
+      env: (agent, roundId) => {
+        const token = randomBytes(24).toString("base64url");
+        this.roundTokens.set(token, { agentId: agent.id, roundId });
+        return { MINGLE_API: this.apiUrl, MINGLE_TOKEN: token, MINGLE_CLI: this.cliPath };
+      },
+      revoke: (roundId) => {
+        for (const [token, round] of this.roundTokens) if (round.roundId === roundId) this.roundTokens.delete(token);
+      },
+      baseEnv: () => this.harnessProxyEnv(),
+      agentEnv: (id) => this.agentEnv(id),
+      paused: (id) => this.paused.has(id) || this.deleting.has(id) || !this.runtimes.has(id),
+      ...(options.stallMs !== undefined ? { stallMs: options.stallMs } : {}),
       log: (line) => this.log(line),
     });
     // A new install or sign-in can change which harnesses are usable and which models they offer.
@@ -655,6 +680,7 @@ export class Mingle {
     await Promise.all([...this.runtimes.values()].map((r) => r.dispose()));
     this.runtimes.clear();
     await this.lines.close();
+    await this.rounds.close();
     await this.checksSettled();
     this.options.proxy?.restore();
     this.store.close();
@@ -1154,6 +1180,7 @@ export class Mingle {
       }
       await this.runtimes.get(agent.id)?.dispose();
       await this.lines.suspend(agent.id);
+      await this.rounds.stopAll(agent.id);
       await this.closing.get(agent.id);
       this.runtimes.delete(agent.id);
       this.revokeTokens(agent.id);
@@ -1171,11 +1198,12 @@ export class Mingle {
   /** Stop what the agent is doing: its main session's turn and every line's (docs/spec.md 4.13). */
   async stopAgent(idOrSlug: string): Promise<boolean> {
     const agent = this.agent(idOrSlug);
-    const [main, lines] = await Promise.all([
+    const [main, lines, rounds] = await Promise.all([
       this.runtimes.get(agent.id)?.stop() ?? Promise.resolve(false),
       this.lines.stopAll(agent.id),
+      this.rounds.stopAll(agent.id),
     ]);
-    return main || lines;
+    return main || lines || rounds;
   }
 
   /**
@@ -1293,6 +1321,7 @@ export class Mingle {
     this.revokeTokens(agent.id);
     // Its lines stop too, and pick up where they were when it is resumed.
     void this.lines.suspend(agent.id);
+    void this.rounds.stopAll(agent.id);
     for (const id of this.replies.openFor(agent.id)) this.replies.settle(id, "paused");
     const runtime = this.runtimes.get(agent.id);
     this.runtimes.delete(agent.id);
@@ -1340,11 +1369,12 @@ export class Mingle {
   private revokeTokens(agentId: string): void {
     for (const [token, id] of this.tokens) if (id === agentId) this.tokens.delete(token);
     for (const [token, line] of this.lineTokens) if (line.agentId === agentId) this.lineTokens.delete(token);
+    for (const [token, round] of this.roundTokens) if (round.agentId === agentId) this.roundTokens.delete(token);
   }
 
   /** The agent a CLI token belongs to: its main session's, or one of its lines'. */
   agentForToken(token: string): Agent | undefined {
-    const id = this.tokens.get(token) ?? this.lineTokens.get(token)?.agentId;
+    const id = this.tokens.get(token) ?? this.lineTokens.get(token)?.agentId ?? this.roundTokens.get(token)?.agentId;
     return id ? this.store.agent(id) : undefined;
   }
 
@@ -2758,6 +2788,15 @@ export class Mingle {
       return;
     }
     const now = Date.now();
+    // Quiet hours (docs/spec.md 4.6): what was only overheard waits for the window's end and goes
+    // then as one stretch. A conversation with the agent (someone @'d or replied to it and goes on)
+    // is not held.
+    const lane = this.book.lane(chatId);
+    const until = lane === "slow" || lane === "ride" ? this.quietUntil(waiting.agentId, now) : undefined;
+    if (until !== undefined) {
+      this.hearAt(waiting.agentId, chatId, until, now);
+      return;
+    }
     const handed = this.book.handOver(
       chatId,
       now,
@@ -3086,6 +3125,25 @@ export class Mingle {
     this.lines.reschedule(agent.id);
   }
 
+  /**
+   * The agent's quiet hours (docs/spec.md 4.6 "免打扰时段"), `HH:MM-HH:MM` or null. Reminders held by
+   * the old window stay due at its end; heard stretches it held are judged by the new one at once.
+   */
+  setQuietHours(idOrSlug: string, window: string | null): void {
+    const agent = this.agent(idOrSlug);
+    this.store.setQuietHours(agent.id, window);
+    // Stretches held for the old window are judged again now: handed over, or held to the new end.
+    const now = Date.now();
+    for (const [chatId, waiting] of [...this.hearing])
+      if (waiting.agentId === agent.id) this.hearAt(agent.id, chatId, now, now);
+    this.log(`${agent.name}: quiet hours ${window ?? "off"}`);
+  }
+
+  /** When the agent's quiet window, if `at` falls in one, ends. */
+  quietUntil(agentId: string, at = Date.now()): number | undefined {
+    return quietUntil(this.store.agent(agentId)?.quietHours, at);
+  }
+
   /** Switch the daily memory tidy-up (docs/spec.md 4.5) on or off for one agent. */
   setTidy(idOrSlug: string, on: boolean): void {
     this.store.setTidy(this.agent(idOrSlug).id, on);
@@ -3188,12 +3246,50 @@ export class Mingle {
     if (this.stopping) return;
     for (const reminder of this.store.dueReminders(now)) {
       try {
+        if (this.holdQuiet(reminder, now)) continue;
         if (reminder.check) this.startCheck(reminder, now);
         else this.fireReminder(reminder, now);
       } catch (error) {
         this.log(`reminder ${reminder.id} failed to fire: ${(error as Error).message}`);
       }
     }
+  }
+
+  /**
+   * Quiet hours (docs/spec.md 4.6): a reminder that is not urgent and comes due inside the agent's
+   * window waits for the window's end. Its next time moves there, so a recurring one that would
+   * have fired several times fires once, and then keeps its rule; a check does not run meanwhile,
+   * and one whose deadline passes is told at the window's end. True when it was held.
+   */
+  private holdQuiet(reminder: Reminder, now: number): boolean {
+    if (reminder.urgent) return false;
+    const until = this.quietUntil(reminder.agentId, now);
+    if (until === undefined) return false;
+    if (reminder.check) this.abortCheck(reminder.agentId, reminder.id);
+    if (reminder.nextFireAt !== until) this.store.markReminderDue(reminder.id, until);
+    return true;
+  }
+
+  /**
+   * Hand a reminder that fired to the agent: into its main session, or, set with `--isolated`, into
+   * a one-off round of its own (docs/spec.md 4.6) whose conversation is never resumed. False when the
+   * agent cannot take it now (paused, or no runtime).
+   */
+  private deliverReminder(reminder: Reminder, text: string, chat: boolean): boolean {
+    const runtime = this.runtimes.get(reminder.agentId);
+    if (!runtime) return false;
+    if (!reminder.isolated) {
+      runtime.enqueueText(text, chat && reminder.chatId ? { chatId: reminder.chatId } : {});
+      return true;
+    }
+    const note = reminder.chatId ? chatNoteLine(this.store, reminder.chatId)?.text : undefined;
+    const started = this.rounds.start(
+      reminder.agentId,
+      reminder.id,
+      [isolatedPreface(reminder), text, note ?? ""].filter(Boolean).join("\n\n"),
+    );
+    if (!started) this.log(`reminder ${reminder.id}: its isolated round is still running; skipped this one`);
+    return true;
   }
 
   private fireReminder(reminder: Reminder, now: number): void {
@@ -3206,16 +3302,9 @@ export class Mingle {
       }
     }
     this.store.markReminderFired(reminder.id, now, next);
-    const runtime = this.runtimes.get(reminder.agentId);
-    if (!runtime) {
-      // A paused or deleted agent has no runtime: the reminder fired but goes nowhere.
+    // A paused or deleted agent has no runtime: the reminder fired but goes nowhere.
+    if (!this.deliverReminder(reminder, formatReminder(reminder, now, this.reminderQuote(reminder)), true))
       this.log(`reminder ${reminder.id} fired but agent ${reminder.agentId} has no runtime`);
-      return;
-    }
-    runtime.enqueueText(
-      formatReminder(reminder, now, this.reminderQuote(reminder)),
-      reminder.chatId ? { chatId: reminder.chatId } : {},
-    );
   }
 
   /**
@@ -3223,7 +3312,7 @@ export class Mingle {
    * own variables (`checkEnvironment`) — never the agent's secret variables and never arbitrary
    * `process.env`, so the command cannot speak as the agent or be handed credentials by accident.
    */
-  async runCheck(agentId: string, command: string, signal?: AbortSignal): Promise<CheckOutcome> {
+  async runCheck(agentId: string, command: string, signal?: AbortSignal, match?: string | null): Promise<CheckOutcome> {
     const agent = this.store.agent(agentId);
     if (!agent) throw notFound("agent", agentId);
     const result = await runCommand(command, {
@@ -3233,7 +3322,7 @@ export class Mingle {
       maxOutputBytes: CHECK_MAX_OUTPUT,
       ...(signal ? { signal } : {}),
     });
-    return outcome(result);
+    return outcome(result, match);
   }
 
   /**
@@ -3242,13 +3331,13 @@ export class Mingle {
    * cancelled probe always fails, so a reminder is never registered from a run that was let go —
    * even if the agent was resumed while it ran.
    */
-  probeCheck(agentId: string, command: string): Promise<CheckOutcome> {
+  probeCheck(agentId: string, command: string, match?: string | null): Promise<CheckOutcome> {
     if (this.stopping || this.paused.has(agentId) || this.deleting.has(agentId) || !this.store.agent(agentId)) {
       return Promise.resolve({ ok: false, error: "was cancelled" });
     }
     const key = `probe:${agentId}:${++this.probeSeq}`;
     const controller = new AbortController();
-    const run = this.runCheck(agentId, command, controller.signal)
+    const run = this.runCheck(agentId, command, controller.signal, match)
       .catch((): CheckOutcome => ({ ok: false, error: "could not run" }))
       // A pause, delete or shutdown that landed while it ran voids the result: the caller must
       // not register a reminder from a run that was let go, even across a fast resume.
@@ -3301,13 +3390,13 @@ export class Mingle {
       // Its time is up: it ends, and the agent hears once, so whoever was waiting is not left hanging.
       this.abortCheck(reminder.agentId, reminder.id);
       this.store.markReminderFired(reminder.id, now, null);
-      const runtime = this.runtimes.get(reminder.agentId);
-      if (!runtime) return;
-      runtime.enqueueText(
+      this.deliverReminder(
+        reminder,
         formatReminder(reminder, now, this.reminderQuote(reminder), {
           state: "expired",
           text: expiredText(reminder.id),
         }),
+        false,
       );
       return;
     }
@@ -3321,7 +3410,7 @@ export class Mingle {
     this.store.markReminderDue(reminder.id, next);
     const command = check.command;
     const controller = new AbortController();
-    const run = this.runCheck(reminder.agentId, command, controller.signal)
+    const run = this.runCheck(reminder.agentId, command, controller.signal, check.match)
       .catch((): CheckOutcome => ({ ok: false, error: "could not run" }))
       .then((result) => this.finishCheck(reminder.agentId, reminder.id, result, Date.now(), controller.signal))
       .catch((error) => this.log(`reminder ${reminder.id} check failed: ${(error as Error).message}`))
@@ -3347,16 +3436,21 @@ export class Mingle {
     const check = reminder.check;
     // Past its deadline between two ticks, a change is no news: the deadline ends it, not this.
     if (check.until !== null && at >= check.until) return;
+    // Quiet hours began while it ran: dropped like a paused agent's, so the check at the window's
+    // end sees the change (or the failures) again.
+    if (!reminder.urgent && this.quietUntil(agentId, at) !== undefined) return;
     const runtime = this.runtimes.get(agentId);
     if (!result.ok) {
       const failures = this.store.recordCheckFailure(reminder.id, at, result.error);
       this.log(`reminder ${reminder.id} check failed (${failures} in a row)`);
-      if (failures === CHECK_FAILURES_TOLD && runtime) {
-        runtime.enqueueText(
+      if (failures === CHECK_FAILURES_TOLD) {
+        this.deliverReminder(
+          reminder,
           formatReminder(reminder, at, this.reminderQuote(reminder), {
             state: "failing",
             text: failingText(failures, result.error, reminder.id),
           }),
+          false,
         );
       }
       return;
@@ -3365,13 +3459,20 @@ export class Mingle {
       this.store.recordCheck(reminder.id, at, { ...result, fired: false, ended: false });
       return;
     }
+    // With `--match`, a change into an output that does not match is kept as the new baseline
+    // without waking the agent: when it later changes into one that matches, that is a change too.
+    if (check.match && result.matched !== true) {
+      this.store.recordCheck(reminder.id, at, { ...result, fired: false, ended: false, moved: true });
+      return;
+    }
     this.store.recordCheck(reminder.id, at, { ...result, fired: true, ended: check.once });
-    runtime.enqueueText(
+    this.deliverReminder(
+      reminder,
       formatReminder(reminder, at, this.reminderQuote(reminder), {
         state: "changed",
         text: changedText(result.output),
       }),
-      reminder.chatId ? { chatId: reminder.chatId } : {},
+      true,
     );
   }
 
@@ -3737,6 +3838,16 @@ function firstLine(text: string): string {
 /** LiveReplies scope key for a task's line, kept separate from the main session and other lines. */
 function lineScope(taskId: string): string {
   return `line:${taskId}`;
+}
+
+/**
+ * What opens an isolated round (docs/spec.md 4.6): where it is, and that saying nothing is fine.
+ */
+function isolatedPreface(reminder: Reminder): string {
+  return [
+    `[mingle] This is an isolated round for reminder ${reminder.id}: a one-off session of your own, apart from your main conversation, closed when this turn ends. Nothing of it is carried into your main conversation.`,
+    `Do what the reminder asks. If nothing needs saying, end the turn without sending anything. If something does, send it yourself with "$MINGLE_CLI" message send or reply. Write into MEMORY.md only what you will need later and could not look up again.`,
+  ].join("\n");
 }
 
 /** A reminder or task in an owner note: one line, short enough to recognise. */

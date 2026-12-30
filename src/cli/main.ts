@@ -174,7 +174,48 @@ interface ReminderView {
   nextFireAt: number;
   chatId: string | null;
   sourceMessageId: string | null;
-  check: { command: string; once: boolean; failures: number; error: string | null; until: number | null } | null;
+  check: {
+    command: string;
+    once: boolean;
+    match?: string | null;
+    failures: number;
+    error: string | null;
+    until: number | null;
+  } | null;
+  isolated?: boolean;
+  urgent?: boolean;
+}
+
+/** What `reminder set` / `edit` send for `--match`, `--isolated` and `--urgent`, and their `--no-` forms. */
+function reminderOptions(flags: Flags): { match?: string | null; isolated?: boolean; urgent?: boolean } {
+  const pair = (on: boolean | undefined, off: boolean | undefined, name: string) => {
+    if (on && off) throw new CliError("flags_conflict", `give --${name} or --no-${name}, not both`);
+    return on ? true : off ? false : undefined;
+  };
+  if (flags.match !== undefined && flags["no-match"])
+    throw new CliError("flags_conflict", "give --match or --no-match, not both");
+  const isolated = pair(flags.isolated, flags["no-isolated"], "isolated");
+  const urgent = pair(flags.urgent, flags["no-urgent"], "urgent");
+  return {
+    ...(flags.match !== undefined ? { match: flags.match } : flags["no-match"] ? { match: null } : {}),
+    ...(isolated !== undefined ? { isolated } : {}),
+    ...(urgent !== undefined ? { urgent } : {}),
+  };
+}
+
+/** What a new check's first run said, for `reminder set` / `edit`. */
+function firstRun(output: string | null | undefined, match: string | null | undefined, matched?: boolean): string {
+  if (!match) return `it fires when the output changes from:\n${output || "(empty)"}`;
+  return [
+    `it fires when the output changes into one matching /${match}/; now:\n${output || "(empty)"}`,
+    ...(matched ? [`current output already matches /${match}/: act on it now if it is what you were waiting for`] : []),
+  ].join("\n");
+}
+
+/** ` (isolated, urgent)` after a reminder's id when set so; empty otherwise. */
+function reminderMarks(r: { isolated?: boolean; urgent?: boolean }): string {
+  const marks = [r.isolated ? "isolated" : "", r.urgent ? "urgent" : ""].filter(Boolean);
+  return marks.length ? ` (${marks.join(", ")})` : "";
 }
 
 /** Characters of a reminder's text and command in the one-line list. */
@@ -192,9 +233,10 @@ export function reminderText(r: ReminderView, full: boolean): string {
   const where = r.sourceMessageId ? `  (from ${r.sourceMessageId})` : r.chatId ? `  (in ${r.chatId})` : "";
   const shorten = full ? (text: string) => text : oneLine;
   const check = (c: NonNullable<ReminderView["check"]>) =>
-    `    check${c.once ? " (once)" : ""} ${c.until === null ? "forever" : `until ${time(c.until)}`}: ${shorten(c.command)}${c.failures ? `\n    failing ${c.failures}x: ${shorten(c.error ?? "")}` : ""}`;
+    `    check${c.once ? " (once)" : ""} ${c.until === null ? "forever" : `until ${time(c.until)}`}: ${shorten(c.command)}${c.match ? `\n    match: /${shorten(c.match)}/` : ""}${c.failures ? `\n    failing ${c.failures}x: ${shorten(c.error ?? "")}` : ""}`;
+  const marks = [r.isolated ? "isolated" : "", r.urgent ? "urgent" : ""].filter(Boolean).join(", ");
   return [
-    `${r.id}  ${time(r.nextFireAt)}  ${r.rule}  ${shorten(r.body)}${where}`,
+    `${r.id}  ${time(r.nextFireAt)}  ${r.rule}  ${shorten(r.body)}${where}${marks ? `  [${marks}]` : ""}`,
     ...(r.check ? [check(r.check)] : []),
   ].join("\n");
 }
@@ -500,15 +542,19 @@ async function agentCommand(group: string, action: string | undefined, args: str
       const text = need(
         args.join(" "),
         "text_required",
-        'usage: mingle reminder set "text" --in 6h | --at <time> | --every daily@09:00 [--check <command> [--once] [--for 7d|forever]]',
+        'usage: mingle reminder set "text" --in 6h | --at <time> | --every daily@09:00 [--check <command> [--once] [--for 7d|forever] [--match <regex>]] [--isolated] [--urgent]',
       );
       const reminder = await call()<{
         id: string;
         nextFireAt: number;
-        check: { until: number | null } | null;
+        check: { until: number | null; match?: string | null } | null;
+        isolated?: boolean;
+        urgent?: boolean;
         /** The first run's output, sent back this once; only its hash is kept. */
         checkOutput?: string | null;
+        checkMatched?: boolean;
       }>("POST", "/v1/agent/reminders", {
+        ...reminderOptions(flags),
         text,
         in: flags.in,
         at: flags.at,
@@ -519,16 +565,17 @@ async function agentCommand(group: string, action: string | undefined, args: str
         once: flags.once,
         for: flags.for,
       });
+      const marks = reminderMarks(reminder);
       print(reminder, () =>
         reminder.check
-          ? `set ${reminder.id}, next check at ${time(reminder.nextFireAt)}, checking ${reminder.check.until === null ? "forever" : `until ${time(reminder.check.until)}`}; it fires when the output changes from:\n${reminder.checkOutput || "(empty)"}`
-          : `set ${reminder.id}, next at ${time(reminder.nextFireAt)}`,
+          ? `set ${reminder.id}${marks}, next check at ${time(reminder.nextFireAt)}, checking ${reminder.check.until === null ? "forever" : `until ${time(reminder.check.until)}`}; ${firstRun(reminder.checkOutput, reminder.check.match, reminder.checkMatched)}`
+          : `set ${reminder.id}${marks}, next at ${time(reminder.nextFireAt)}`,
       );
       return true;
     }
     case "reminder edit": {
       const usage =
-        'usage: mingle reminder edit <reminder-id> ["text" | --text-stdin] [--in 6h | --at <time> | --every daily@09:00] [--chat <chat-id> | --from <message-id>] [--check <command>] [--once] [--for 7d|forever]';
+        'usage: mingle reminder edit <reminder-id> ["text" | --text-stdin] [--in 6h | --at <time> | --every daily@09:00] [--chat <chat-id> | --from <message-id>] [--check <command>] [--once] [--for 7d|forever] [--match <regex> | --no-match] [--isolated | --no-isolated] [--urgent | --no-urgent]';
       const id = need(args[0], "reminder_id_required", usage);
       const given = args.slice(1).join(" ").trim();
       if (given && flags["text-stdin"])
@@ -544,19 +591,22 @@ async function agentCommand(group: string, action: string | undefined, args: str
         check: flags.check,
         once: flags.once,
         for: flags.for,
+        ...reminderOptions(flags),
       };
       if (Object.values(changes).every((v) => v === undefined)) throw new CliError("nothing_to_change", usage);
-      const reminder = await call()<ReminderView & { checkOutput?: string | null }>(
+      const reminder = await call()<ReminderView & { checkOutput?: string | null; checkMatched?: boolean }>(
         "PATCH",
         `/v1/agent/reminders/${id}`,
         changes,
       );
       print(reminder, () =>
         [
-          `changed ${reminder.id}, next ${reminder.check ? "check " : ""}at ${time(reminder.nextFireAt)}`,
+          `changed ${reminder.id}${reminderMarks(reminder)}, next ${reminder.check ? "check " : ""}at ${time(reminder.nextFireAt)}`,
           ...(reminder.checkOutput !== undefined
-            ? [`it fires when the output changes from:\n${reminder.checkOutput || "(empty)"}`]
-            : []),
+            ? [firstRun(reminder.checkOutput, reminder.check?.match, reminder.checkMatched)]
+            : reminder.check?.match
+              ? [`it fires when the output changes into one matching /${reminder.check.match}/`]
+              : []),
         ].join("\n"),
       );
       return true;
@@ -602,6 +652,7 @@ async function agentCommand(group: string, action: string | undefined, args: str
         name: string;
         harness: string;
         home: string;
+        quietHours?: string | null;
         connections: { platform: string; bot: string; state: string }[];
         line?: string;
         doing: {
@@ -621,6 +672,7 @@ async function agentCommand(group: string, action: string | undefined, args: str
         [
           `${me.name} (${me.harness})`,
           `home: ${me.home}`,
+          ...(me.quietHours ? [`quiet hours: ${me.quietHours} (reminders that are not urgent wait until then)`] : []),
           ...me.connections.map((c) => `${c.platform}: ${c.bot} ${c.state}`),
           ...(me.line
             ? ["", `this session works on ${me.line}`, ...doing]

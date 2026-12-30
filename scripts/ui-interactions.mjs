@@ -65,6 +65,7 @@ const LOCALES = {
     groupNote: "two lines at most",
     groupNoteAdd: "Add a note",
     linesTitle: "Things at the same time",
+    quietTitle: "Quiet hours",
     standIn: "Handle mentions of me",
     standInWait: "When to step in",
     standInUnsupported: "can't see messages to you",
@@ -146,6 +147,7 @@ const LOCALES = {
     groupNote: "two lines at most",
     groupNoteAdd: "添加备注",
     linesTitle: "同时做几件事",
+    quietTitle: "免打扰时段",
     standIn: "有人 @ 我时替我处理",
     standInWait: "等多久介入",
     standInUnsupported: "看不到发给你的消息",
@@ -625,6 +627,30 @@ export async function reviewInteractions({
       await clickEl(await until("back button", backCenter, labels.settings));
       await until("lines limit", scrollToText, labels.linesTitle);
       await shot(`${localeName}-${width}-settings-lines`);
+      // Quiet hours (docs/spec.md 4.6): one line while off; on, its start and end in the same row.
+      await until("quiet hours", scrollToText, labels.quietTitle);
+      await shot(`${localeName}-${width}-settings-quiet-off`);
+      const toggleQuiet = () => {
+        const box = document.querySelector('input[type="checkbox"][id^="quiet-"]');
+        box?.click();
+        return Boolean(box);
+      };
+      const quietTimes = () => document.querySelectorAll('input[placeholder="HH:MM"]').length === 2;
+      await until("quiet switch", () => Boolean(document.querySelector('input[type="checkbox"][id^="quiet-"]')));
+      await call(toggleQuiet);
+      await until("quiet hours on", quietTimes);
+      await until("quiet hours", scrollToText, labels.quietTitle);
+      assert(await call(pageFits), `${localeName}-${width}: horizontal overflow with quiet hours on`);
+      await shot(`${localeName}-${width}-settings-quiet-on`);
+      if (width === 1440) {
+        await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
+        await sleep(200);
+        await shot(`${localeName}-1440-settings-quiet-on-dark`);
+        await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "light" }] });
+        await sleep(200);
+      }
+      await call(toggleQuiet);
+      await until("quiet hours off", () => document.querySelectorAll('input[placeholder="HH:MM"]').length === 0);
       const row = await until("group rows", groupRowCenter);
       assert(
         await call((wanted) => document.body.textContent.includes(wanted), labels.linesTitle),
