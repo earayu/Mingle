@@ -3,6 +3,17 @@
 Each version's section is its release notes, and what the update window shows.
 Releases are cut as described in [docs/releasing.md](docs/releasing.md).
 
+## 0.5.1
+
+Mingle 0.5.1 makes long jobs easier to trust: progress cards say what the agent is actually doing, jobs keep going until they are done, and your replies in the chat reach the job they are about.
+
+- Progress cards now show what each step works on, such as "Read · `report.docx`" or "Run · `pnpm test`", along with the total steps done, the job's title and its latest progress note. File paths show only the file name and links only the site; secrets are hidden, and in groups or other people's chats commands show only the program name. If one step runs for more than two minutes, the card says so.
+- In a direct chat, a job started in the background now gets its own progress card, and its result replaces the card when it finishes.
+- A job no longer stops halfway after saying "On it, checking now…". If it ends a turn with work left and no question asked, Mingle nudges it to carry on. When it does need you, it says what it is waiting for (`mingle task wait`), its card stops the clock and shows "Waiting for your reply", and the console shows "Waiting for: …".
+- The console now tells **Paused** jobs (stopped before finishing) apart from ones waiting for a reply. Paused jobs have a **Continue** button on the card and the task page, or use `mingle task continue`.
+- Replying in the chat app to a job's progress card, to the agent's "On it" message, or anywhere in a Feishu reply thread, direct chats included, now reaches that job and wakes it, instead of going to the main conversation.
+- Feishu: files sent in a direct chat just before a question are no longer missed. After connecting, Mingle catches up on recent messages it hasn't seen, and fetches a quoted message it doesn't have. Files and audio inside rich-text posts, and the files, images and cards inside forwarded chat histories, now reach the agent. Each Feishu message now arrives as exactly one message, in order.
+
 ## 0.5.0
 
 Mingle 0.5.0 is built for agents that run all day: many long jobs at once, settings they can change themselves when you ask, quiet nights, and patrols that only speak when something changed.
