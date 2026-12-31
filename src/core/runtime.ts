@@ -40,7 +40,7 @@ export interface RuntimeDeps {
   /** Messages that will not be answered: given up on after the nudge, or lost to a failed turn. */
   readonly onSettled?: (
     messageIds: readonly string[],
-    outcome: "answered" | "unanswered" | "failed" | "waiting",
+    outcome: "answered" | "unanswered" | "passed" | "failed" | "waiting",
     why?: FailureInfo,
   ) => void;
   /**
@@ -1219,21 +1219,34 @@ export class AgentRuntime {
     const { store } = this.deps;
     // Still queued behind this turn: the model has not seen them yet, so neither remind nor give up.
     const awaiting = store.awaitingReply(this.agentId).filter((m) => !this.queued.has(m.id));
+    // Answered in the conversation, not bubble by bubble (docs/spec.md 4.3): the agent spoke to that
+    // person in that chat after the message (a reply to another of theirs, a plain send), so they have
+    // their answer and no reminder is due. Once reminded, anything said in that chat afterwards counts.
+    // After the owner's stop nothing counts: the stopped work's words are not an answer.
+    const covered = this.stopped
+      ? []
+      : awaiting.filter((m) => store.spokeSince(m.chatId, m.createdAt, store.wasNudged(m.id) ? null : m.senderId));
+    const left = awaiting.filter((m) => !covered.includes(m));
+    // A bot waits on no answer the way a person does: one the turn read and left alone is let go
+    // quietly, never reminded about or shown as unanswered.
+    const bots = left.filter((m) => store.fromBot(m.id));
+    const people = left.filter((m) => !bots.includes(m));
     // After the owner's stop, a nudge would restart the work they stopped: what is
     // unanswered is marked so at once, for the owner to retry or ignore.
-    const fresh = this.stopped ? [] : awaiting.filter((m) => !store.wasNudged(m.id));
-    const stale = this.stopped ? awaiting : awaiting.filter((m) => store.wasNudged(m.id));
-    // Reminded once and still not quoted, but the agent did speak in that chat afterwards (it
-    // answered by quoting another message there, or one answer covered several messages): the
-    // person has their answer, so the message ends as answered, not "no reply yet".
-    const covered = this.stopped ? [] : stale.filter((m) => store.spokeSince(m.chatId, m.createdAt));
+    const fresh = this.stopped ? [] : people.filter((m) => !store.wasNudged(m.id));
+    const stale = this.stopped ? people : people.filter((m) => store.wasNudged(m.id));
     const answered = store.moveInbound(
       covered.map((m) => m.id),
       "send",
     );
     if (answered.length > 0) this.deps.onSettled?.(answered, "answered");
+    const passed = store.moveInbound(
+      bots.map((m) => m.id),
+      "pass",
+    );
+    if (passed.length > 0) this.deps.onSettled?.(passed, "passed");
     const givenUp = store.moveInbound(
-      stale.filter((m) => !covered.includes(m)).map((m) => m.id),
+      stale.map((m) => m.id),
       "give_up",
     );
     if (givenUp.length > 0) {

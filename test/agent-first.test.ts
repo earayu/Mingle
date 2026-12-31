@@ -59,17 +59,33 @@ describe("one answer to what one person sent in a row", () => {
     expect(message(other)?.state).not.toBe("replied");
   });
 
-  it("does not settle what the person sent after the message it answers", async () => {
+  it("settles the run that person sent right after the message it answers (MING-311)", async () => {
+    current = await rig(async () => {});
+    const { channel, mingle, agentId } = current;
+    // A line, then four screenshots: answered once, under the line.
+    const words = channel.receive({ text: "why does the login fail?" });
+    const shots = [1, 2, 3, 4].map((i) => channel.receive({ text: `[screenshot ${i}]` }));
+    const chat = await until(() => mingle.store.agentChats(agentId)[0]?.id);
+    const message = (p: { platformId: string }) => mingle.store.messageByPlatformId(chat, p.platformId);
+    const open = (p: { platformId: string }) => ["delivered", "unanswered"].includes(message(p)?.state ?? "");
+    await until(() => [words, ...shots].every(open) && !mingle.runtime(agentId)?.busy);
+    await mingle.outbox.send(agentId, { chatId: chat, text: "Expired token.", replyTo: message(words)?.id as string });
+    for (const p of [words, ...shots]) expect(message(p)?.state).toBe("replied");
+  });
+
+  it("leaves what that person sent after someone else spoke: a new turn of the talk (MING-311)", async () => {
     current = await rig(async () => {});
     const { channel, mingle, agentId } = current;
     const first = channel.receive({ text: "book the hut" });
+    const other = channel.receive({ text: "count me in", sender: { id: "u2", name: "Li Si", isBot: false } });
     const later = channel.receive({ text: "and a table for dinner" });
     const chat = await until(() => mingle.store.agentChats(agentId)[0]?.id);
     const message = (p: { platformId: string }) => mingle.store.messageByPlatformId(chat, p.platformId);
     const open = (p: { platformId: string }) => ["delivered", "unanswered"].includes(message(p)?.state ?? "");
-    await until(() => open(first) && open(later) && !mingle.runtime(agentId)?.busy);
+    await until(() => open(first) && open(other) && open(later) && !mingle.runtime(agentId)?.busy);
     await mingle.outbox.send(agentId, { chatId: chat, text: "Booked.", replyTo: message(first)?.id as string });
     expect(message(first)?.state).toBe("replied");
+    expect(message(other)?.state).not.toBe("replied");
     expect(message(later)?.state).not.toBe("replied");
   });
 });

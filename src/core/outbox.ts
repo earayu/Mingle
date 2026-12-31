@@ -273,8 +273,10 @@ export class Outbox {
   }
 
   /**
-   * A reply answers the quoted message, and what the same person sent just before it in that chat:
-   * a screenshot, then a line about it, answered once under the last one. A plain send answers what
+   * A reply answers the quoted message, and what the same person sent around it in that chat: a
+   * screenshot, then a line about it, answered once under the last one; or a line, then four
+   * screenshots after it, answered under the line. After it only their unbroken burst counts: once
+   * someone else (the agent included) spoke there, what they sent next is a new turn of the talk. A plain send answers what
    * the agent has seen in that chat. Neither answers what the harness queued behind the running
    * turn: the model has not read it yet, and once marked replied a session restart could no longer
    * hand it back, so it would be lost.
@@ -285,25 +287,26 @@ export class Outbox {
     quoted: Message | undefined,
     request: Pick<SendRequest, "quotedOnly" | "lineTaskId"> = {},
   ): void {
+    // Theirs, in the same session's hands, and already read by the model.
+    const same = (m: Message) =>
+      quoted !== undefined &&
+      m.direction === "in" &&
+      m.senderId !== null &&
+      m.senderId === quoted.senderId &&
+      // A message one line works on is that line's to answer, not another session's.
+      (m.lineTaskId ?? null) === (request.lineTaskId ?? null) &&
+      !this.queued(agentId, m.id);
     const answered = quoted
       ? [
           ...this.store.moveInbound([quoted.id], "reply"),
           ...this.store.moveInbound(
             request.quotedOnly
               ? []
-              : this.store
+              : [
                   // Before it in the order stored: one in the same millisecond still came first.
-                  .chatMessages(chatId, 200, quoted.id)
-                  .filter(
-                    (m) =>
-                      m.direction === "in" &&
-                      m.senderId !== null &&
-                      m.senderId === quoted.senderId &&
-                      // A message one line works on is that line's to answer, not another session's.
-                      (m.lineTaskId ?? null) === (request.lineTaskId ?? null) &&
-                      !this.queued(agentId, m.id),
-                  )
-                  .map((m) => m.id),
+                  ...this.store.chatMessages(chatId, 200, quoted.id).filter(same),
+                  ...burstAfter(this.store.chatMessagesAfter(chatId, quoted.id, 200), quoted.senderId).filter(same),
+                ].map((m) => m.id),
             "send",
           ),
         ]
@@ -319,6 +322,22 @@ export class Outbox {
     // live entry even when the message was already marked replied; settle is idempotent.
     if (quoted) this.replies?.settle(quoted.id, "answered");
   }
+}
+
+/**
+ * What `sender` sent in one unbroken run, walking `messages` from a message outwards (pass those
+ * before it newest first): up to the first word from anyone else, the agent's own included.
+ * Mingle's notices do not break it.
+ */
+export function burstAfter(messages: readonly Message[], sender: string | null): Message[] {
+  if (!sender) return [];
+  const burst: Message[] = [];
+  for (const m of messages) {
+    if (m.direction === "out" && m.notice) continue;
+    if (m.direction !== "in" || m.senderId !== sender) break;
+    burst.push(m);
+  }
+  return burst;
 }
 
 function failureNext(code: string, what: "message" | "file", maxFileBytes?: number): string {

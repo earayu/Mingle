@@ -287,6 +287,7 @@ describe("handing the conversation over when the brain changes", () => {
     expect(input).toContain("Where things stand");
     expect(input).toContain("Saturday hike: ridge route");
     await until(() => channel.sent.length === 2);
+    await until(() => !mingle.runtime(agentId)?.busy);
 
     channel.receive({ text: "And where?" });
     await until(() => turns.length === 3);

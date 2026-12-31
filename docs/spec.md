@@ -341,6 +341,13 @@ stateDiagram-v2
 
 **没有回应时的兜底。** 一轮结束后，若有触发消息没有得到任何 `reply`，Mingle 追加一次提示，列出这些消息 ID，由 Agent 逐条回复（答案已在别处时，一句简短确认即可）。提示在投递时再核对一次，只列出那时仍未回复的消息，全都回复了就不发：Agent 可能在提示排队期间已经作答（例如后台命令跑完把它唤醒），过时的提示会让它把同一条消息再回一遍。harness 没有真正跑这一轮时（一轮"完成"了，但模型没有任何思考、文字或工具调用）不算 Agent 选择沉默：Kimi Code 在它自己开的轮次（后台任务结束唤醒）进行中收到输入时，会把输入排进自己的队列并立刻返回空的完成，模型要等那一轮结束才看到这条消息（#125）。这时 Mingle 不提示也不放弃，等 10 分钟或下一个真正跑过的轮次结束再检查；Agent 在这期间回复了就不再提示。harness 把消息排在当前轮之后（`delivered … (queued)`，下一轮才跑）的，这一轮结束时模型还没看到它，不算未回复，等跑过它的那一轮结束再检查（借鉴 Raft 的 `queuedForNextTurn`）。只提示一次；提示后仍没被引用回复、但 Agent 在这条消息之后往同一个聊天发过消息的（例如引用了另一条消息作答，或一个答案覆盖了几条消息），算作已回复，实时回复收成"已回复，见下方消息。"；Agent 在那之后一句话都没说的，才在控制台标为"未回复"，实时回复收成"暂未回复。"。这句话不说"没有回复"：Agent 之后仍可能回来作答（例如后台命令跑完后再发结果），那时这条消息变为已回复，控制台的"未回复"随之消失，聊天里已收尾的实时回复不再改动。Mingle 不会把 Agent 的自言自语自动发到群里。
 
+**按会话判断是否已回应（MING-311）。** IM 对话的单位是"会话里的一轮人"，不是一个个气泡，所以未回复检查不按气泡记账：
+
+- **机器人永不计待回复**：发消息的是机器人或别的 Agent（联系人标为 `bot`）的触发消息，一轮结束时 Agent 没理它，就静默结束（入站事件 `pass`，`delivered → ignored`），不提示、不计入"未回复"，实时回复收成"已读，无需回复。"。机器人不像人那样等回答，沉默本身就是合理的回应；也免得两个 Agent 为一句"收到"来回唤醒。
+- **同一个人前后连发算一次**：引用回复一条消息时，除了同一个人在它之前发的，还结束同一个人紧接在它之后、没被任何人（Agent 自己也算）打断的连发（"一句话 + 四张截图"，回第一句即可），条件和之前一样：同一聊天、同一条线（或都在前台），且模型已经看到（不在 harness 队列里）。Mingle 自己代答的（例如 `/stop`）仍只结束被引用的那条。
+- **在会话里说过话就算回应过**：一轮结束时，Agent 在某条消息之后已经在那个聊天里对这个人说过话（私聊里说任何话；群里普通发送，或引用回复这个人的另一条消息），就直接算已回复，不再先提示一次。群里只回了别人的，不算回应这个人，照常提示；已经提示过一次的，之后在该聊天说任何话都算（原规则）。
+- **转交连同连发一起交**：`task tell --from <id>` 把这条消息，连同同一个人紧挨着它（前后都算，到别人说话为止）连发、还在等前台回复（已投递、没交给线、模型已读）的消息一起交给那条线，前台不再为它们收到提示；不增加多个 `--from`。
+
 **卡住的一轮。** 一轮里 harness 连续 20 分钟没有任何事件（没有思考、文字、工具调用，子 Agent 和后台任务也没有动静，Agent 也没有调用 `mingle` 命令），并且有消息在等这一轮（已投递或排在它后面、还没回复）时，Mingle 认为这一轮卡住了，例如一条永远不结束的命令（#127）。各 harness 的前台命令最长约 10 分钟（Claude Code 的 Bash、Codex 的 exec），20 分钟完全无声不是在干活。没有人等的无声一轮不打断（借鉴 Raft 的 stalled-with-work：可能是 Agent 已回过"收到"后接手的长任务，中止它对谁都没有好处），每分钟复查一次，一旦有消息在等它，就按上面的规则中止。Mingle 像 `/stop` 那样中止这一轮，但不算 owner 叫停：之后按"没有回应时的兜底"处理，插话进这一轮却没得到回复的消息由提示交给 Agent 在新的一轮里回复，仍不回复的标为"未回复"。harness 30 秒内没有结束这一轮时，Mingle 关掉它的进程（连同卡住的命令），续接同一个会话重新打开，再投递提示。日志记 `the turn made no progress for 20m; stopping it`，进程被替换时另记一行。这样"工作中"不会一直停在某个工具上，owner 不必手动重置。
 
 **出错时的兜底。** 一轮以失败结束（harness 未登录、额度用完、欠费、模型不可用、服务繁忙、内容过长等，分类取自 OAR 的 `failure`），或者会话根本打不开（harness 没装、启动失败）时，Mingle 不再追加提示，而是把这一轮还没回复的触发消息标为"出错未回复"，并立刻告诉发消息的人：有实时回复的收成一句说明；没有实时回复（例如 QQ）、或实时回复已经收不了尾时，另发一条短消息，同一个聊天 60 秒内只发一次。说明用聊天的语言，讲清是什么问题、该怎么办，例如"Claude Code 没有登录，暂时回复不了。请在运行 Mingle 的电脑上登录 Claude Code，然后再发一次。"；额度用完且 harness 报告了恢复时间的，带上恢复时间。控制台把失败分类存为 `agents.status_failure`，在 Agent 页给出对应的标题和下一步，harness 的原话放在下面备查；"上手"卡片和"需要你处理"不会停在"正在回复"。需要人处理的失败（未登录、欠费、模型不可用、内容过长、harness 没装等）不自动重发。问题解决后，可以由发消息的人再发一次，也可以由 owner 在控制台点"重试"。
@@ -515,7 +522,7 @@ owner 想让 Agent 用 webhook 地址、API key 这类密钥（"每天早上把�
 
 ### 4.10 入站消息状态
 
-触发 Agent 的入站消息有八种状态：`held`（等 owner 同意发消息的人或群，4.7）、`received`（已收到，待投递）、`delivered`（已交给 Agent）、`waiting`（等一个会自己过去的失败过去，到 `retry_at` 再投递，见 4.3）、`replied`（已回复）、`unanswered`（提示过一次仍未回复）、`failed`（出错未回复）、`ignored`（owner 忽略，或本就不触发 Agent 的背景消息）。它是一个显式状态机，规则集中在 [`src/core/inbound.ts`](../src/core/inbound.ts) 的转换表里，所有写入都经过 `Store.moveInbound`：事件只作用于处在它的来源状态的消息，其余消息原样不动，并返回实际变化的 ID，后续动作（实时回复收尾、通知发消息的人、重新投递）只对这些消息执行。
+触发 Agent 的入站消息有八种状态：`held`（等 owner 同意发消息的人或群，4.7）、`received`（已收到，待投递）、`delivered`（已交给 Agent）、`waiting`（等一个会自己过去的失败过去，到 `retry_at` 再投递，见 4.3）、`replied`（已回复）、`unanswered`（提示过一次仍未回复）、`failed`（出错未回复）、`ignored`（owner 忽略、机器人的消息 Agent 没理，或本就不触发 Agent 的背景消息）。它是一个显式状态机，规则集中在 [`src/core/inbound.ts`](../src/core/inbound.ts) 的转换表里，所有写入都经过 `Store.moveInbound`：事件只作用于处在它的来源状态的消息，其余消息原样不动，并返回实际变化的 ID，后续动作（实时回复收尾、通知发消息的人、重新投递）只对这些消息执行。
 
 ```mermaid
 stateDiagram-v2
@@ -528,6 +535,7 @@ stateDiagram-v2
   delivered --> failed: 本轮失败（fail）
   delivered --> received: 会话被替换时仍在排队，或 Mingle 退出打断了那一轮（requeue，7.1）
   delivered --> unanswered: 提示一次后仍未回复（give_up）
+  delivered --> ignored: 机器人的消息本轮没理（pass，4.3）
   received --> replied: 引用回复 / owner 的 /stop（reply）
   delivered --> replied: 引用回复或聊天里的普通发送（reply / send）
   unanswered --> replied: 引用回复或普通发送（reply / send）
@@ -741,7 +749,7 @@ stateDiagram-v2
 - **会话满了接着做（MING-309）**：一轮结束时会话满了（见 4.1 的三个信号，含一轮因 `input_too_large` 失败）、任务仍是进行中、没有 `waiting_for`、没有排队的输入、没有后台任务，线不再歇下，而是关掉满的会话、开一个新会话从任务说明接着做，第一条输入带上说明、上次的总结、话题里最近的消息，加一句 `[mingle] Your previous session on task <id> ran out of context (<原因>) and was closed; this is a fresh one. …`。每次交给线新输入后最多这样换 2 次（`LINE_FULL_ROLLOVERS`），再满就照常歇下（`input_too_large` 的标出错），防止只靠说明就撑满的活死循环。原来没有排队输入时直接落到"已暂停"。
 - **会话打不开时再试一次（MING-309）**：开线（含恢复不了后新开）时，harness 报超时或通道断开（`timed out`、`ECONNRESET`、`EPIPE`、`ECONNREFUSED`、`socket hang up`、`closed unexpectedly`，如 `ACP request session/new timed out after 30000ms`），等 2 秒（`OPEN_RETRY_MS`）再试 1 次；还失败或是别的错误，照旧标"出错停下了"，前台下一次输入时得知。
 - **一轮卡住时停下（MING-309）**：和 `--isolated` 的看门狗一样，线的一轮在进行中（`turning`）时记下最近一次事件（开始一轮、思考、工具调用开始 / 输入 / 结束、压缩）的时间；连续 25 分钟（`LINE_STALL_MS`）没有任何事件、也没有后台任务时，中止这一轮，线标"出错停下了"（`no progress for N minutes; …`），进度卡按出错收尾，前台下一次输入时得知。原来卡在 `thinking` 上 75 分钟也没人知道。
-- **控制台和 CLI 说实话**：`line_state` 为 `idle`、任务进行中时，有 `waiting_for` 显示"等回复"，并在任务卡片和详情页写出"等待：…"；没有时显示"已暂停"（灰点，不再是琥珀色的"等回复"），卡片和详情页写"没做完就停下了"（卡片上有最新进度时显示进度），并提供"继续"。继续是 `POST /v1/admin/agents/:id/tasks/:taskId/continue`（会话内 `task continue`，在 `SELF_ROUTES` 里），用同一个任务叫醒线，带一句 `[mingle] The owner asked you from the console to continue. Continue where you left off and finish the task.`；等回复的任务也能继续（带上原来在等什么，告诉它不用等了）；不是 `idle` 或已做完、关闭的报 `task_not_paused`。`task show` 写出 `waiting for: …` 或 `paused: … mingle task continue <id>`，`whoami` 里的线写成 `waiting (…)` 或 `paused`。任务列表和详情多一个 `waitingFor` 字段，`line` 多一个值 `paused`。
+- **控制台和 CLI 说实话**：`line_state` 为 `idle`、任务进行中时，有 `waiting_for` 显示"等回复"，并在任务卡片和详情页写出"等待：…"；没有时显示"已暂停"（灰点，不再是琥珀色的"等回复"），卡片和详情页写"没做完就停下了"（卡片上有最新进度时显示进度），并提供"继续"。继续是 `POST /v1/admin/agents/:id/tasks/:taskId/continue`（会话内 `task continue`，在 `SELF_ROUTES` 里），用同一个任务叫醒线，带一句 `[mingle] The owner asked you from the console to continue. Continue where you left off and finish the task.`；等回复的任务也能继续（带上原来在等什么，告诉它不用等了）；不是 `idle` 或已做完、关闭的报 `task_not_paused`。`task show` 写出 `waiting for: …` 或 `paused: … mingle task continue <id>`，`whoami` 和 `task list` 里的线写成 `running`、`queued`、`waiting (…)`、`paused` 或 `error`，下一行缩进写最新一行进度（出错时写错误），扫一眼就知道各条线到哪了（MING-311）；`--json` 原样返回任务，`status` 不变，另带 `lineState`、`waitingFor`、`progress`。任务列表和详情多一个 `waitingFor` 字段，`line` 多一个值 `paused`。
 
 **后台任务的进度卡（MING-303）**
 

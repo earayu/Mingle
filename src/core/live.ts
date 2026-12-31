@@ -44,6 +44,7 @@ const TEXT = {
     answeredBelow: "已回复，见下方消息。",
     continuing: "还在处理，完成后另发一条消息回复。",
     unanswered: "暂未回复。",
+    passed: "已读，无需回复。",
     stopped: "已叫停。",
     paused: "已暂停，这条消息不会再回复。",
     pausedNote: (name: string) => `${name} 已暂停，暂时不回复消息。`,
@@ -97,6 +98,7 @@ const TEXT = {
     answeredBelow: "Answered below.",
     continuing: "Still working on it. The answer will come as a new message.",
     unanswered: "No reply yet.",
+    passed: "Read; no reply needed.",
     stopped: "Stopped.",
     paused: "Paused. This message won't get a reply.",
     pausedNote: (name: string) => `${name} is paused and not replying for now.`,
@@ -681,7 +683,7 @@ export class LiveReplies {
    */
   settle(
     messageId: string,
-    outcome: "answered" | "unanswered" | "stopped" | "paused" | "failed" | "waiting" | "asked" | "stalled",
+    outcome: "answered" | "unanswered" | "passed" | "stopped" | "paused" | "failed" | "waiting" | "asked" | "stalled",
     why?: FailureNote,
   ): void {
     const entry = this.entries.get(messageId);
@@ -699,13 +701,15 @@ export class LiveReplies {
           ? t.answeredBelow
           : outcome === "unanswered"
             ? t.unanswered
-            : outcome === "stopped"
-              ? t.stopped
-              : outcome === "paused"
-                ? t.paused
-                : outcome === "waiting" && why
-                  ? waitingText(entry.lang, why, this.now())
-                  : failureText(entry.lang, why, this.now());
+            : outcome === "passed"
+              ? t.passed
+              : outcome === "stopped"
+                ? t.stopped
+                : outcome === "paused"
+                  ? t.paused
+                  : outcome === "waiting" && why
+                    ? waitingText(entry.lang, why, this.now())
+                    : failureText(entry.lang, why, this.now());
     void Promise.resolve(entry.inFlight)
       .then(() => entry.live)
       .then(async (live) => {

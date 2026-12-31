@@ -1524,6 +1524,20 @@ export class Store {
     return rows.map(toMessage).reverse();
   }
 
+  /** Messages after `after` in its chat, oldest first, in the order stored. */
+  chatMessagesAfter(chatId: string, after: string, limit: number): Message[] {
+    const anchor = this.stmt("SELECT created_at, rowid FROM messages WHERE id = ? AND chat_id = ?").get(
+      after,
+      chatId,
+    ) as { created_at: number; rowid: number } | undefined;
+    if (!anchor) return [];
+    const at = Number(anchor.created_at);
+    const rows = this.stmt(
+      "SELECT * FROM messages WHERE chat_id = ? AND (created_at > ? OR (created_at = ? AND rowid > ?)) ORDER BY created_at, rowid LIMIT ?",
+    ).all(chatId, at, at, Number(anchor.rowid), limit) as Row[];
+    return rows.map(toMessage);
+  }
+
   /**
    * Messages around `messageId` in its chat, oldest first: about half of `limit` before it,
    * the message itself, and the rest after. Undefined when the message is not in this chat.
@@ -1830,14 +1844,33 @@ export class Store {
     return rows.map(toMessage);
   }
 
-  /** Whether the agent sent anything into this chat after `at`: a reply to another message, or a plain send. */
-  spokeSince(chatId: string, at: number): boolean {
+  /**
+   * Whether the agent sent anything into this chat after `at`: a reply to another message, or a plain
+   * send. With `to` (a sender's platform id), only what reached that person counts in a group: a plain
+   * send, or a reply to something they said. A reply to someone else there leaves them unanswered.
+   * A line's own words (its progress, its answer, docs/spec.md 4.13) are not the main session speaking.
+   */
+  spokeSince(chatId: string, at: number, to?: string | null): boolean {
     const row = this.db
       .prepare(
-        "SELECT 1 FROM messages WHERE chat_id = ? AND direction = 'out' AND notice = 0 AND state = 'sent' AND created_at >= ? LIMIT 1",
+        `SELECT 1 FROM messages m JOIN chats c ON c.id = m.chat_id LEFT JOIN messages q ON q.id = m.reply_to
+         WHERE m.chat_id = ? AND m.direction = 'out' AND m.notice = 0 AND m.state = 'sent' AND m.line_task_id IS NULL
+         AND m.created_at >= ? AND (? IS NULL OR c.kind = 'dm' OR m.reply_to IS NULL OR q.sender_id = ?) LIMIT 1`,
       )
-      .get(chatId, at);
+      .get(chatId, at, to ?? null, to ?? null);
     return row !== undefined;
+  }
+
+  /** Whether the message came from a bot or another agent (docs/spec.md 4.2), as its contact says. */
+  fromBot(messageId: string): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT k.is_bot FROM messages m JOIN chats c ON c.id = m.chat_id
+         JOIN contacts k ON k.connection_id = c.connection_id AND k.platform_id = m.sender_id
+         WHERE m.id = ?`,
+      )
+      .get(messageId) as Row | undefined;
+    return row?.is_bot === 1;
   }
 
   markNudged(ids: readonly string[]): void {

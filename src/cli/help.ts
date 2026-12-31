@@ -148,7 +148,8 @@ const GROUPS: Record<string, string> = {
   mingle task wait "<one line>"            (the work's own session) you asked someone and cannot go on
                                            without their answer: say who and what, then end your turn
   mingle task done <task>                  (the work's own session) finish; the summary on standard input
-  mingle task list [--all]                 open tasks; --all with finished ones
+  mingle task list [--all]                 open tasks, each line running, queued, waiting, paused or
+                                           error with its latest progress; --all with finished ones
   mingle task update <task> --status todo|in_progress|done|closed
   mingle task show <task>                  the task in full: what was asked, the steps taken, what was
                                            said, the summary or the error

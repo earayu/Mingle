@@ -187,7 +187,8 @@ describe("live replies", () => {
 
   it("closes a follow-up as answered when the agent's one answer quoted the other message", async () => {
     // "Download the files" then "authorized": the agent answers the request and stays quiet on
-    // the go-ahead, even when reminded. The go-ahead got its answer; it is not "unanswered".
+    // the go-ahead. The go-ahead is the same person's run, so it got its answer, with no reminder
+    // (MING-311).
     current = await rig(
       async (t) => {
         if (t.input.startsWith("[mingle] Not answered yet")) return;
@@ -203,7 +204,7 @@ describe("live replies", () => {
     expect(channel.lives[0]?.final).toBe("Downloaded.");
     expect(channel.lives[1]?.final).toBe("*Answered below.*");
     expect(channel.reactions.at(-1)).toBe(`${followUp.platformId}:done`);
-    expect(turns).toHaveLength(2); // Reminded once, as before.
+    expect(turns).toHaveLength(1); // Not reminded: one answer to a run of messages answers them all.
     const chat = mingle.store.agentChats(agentId)[0]?.id as string;
     expect(mingle.store.messageByPlatformId(chat, followUp.platformId)?.state).toBe("replied");
   });

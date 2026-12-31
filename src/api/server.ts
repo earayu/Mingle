@@ -223,6 +223,8 @@ export function createApi(mingle: Mingle): Hono<Env> {
         status: t.status,
         line: t.lineState,
         waitingFor: t.waitingFor,
+        progress: t.progress,
+        lineError: t.lineError,
         from: t.fromMessage,
         chat: t.fromChat,
       }));
