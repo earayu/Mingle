@@ -1848,13 +1848,14 @@ export class Store {
    * Whether the agent sent anything into this chat after `at`: a reply to another message, or a plain
    * send. With `to` (a sender's platform id), only what reached that person counts in a group: a plain
    * send, or a reply to something they said. A reply to someone else there leaves them unanswered.
+   * A line's own words (its progress, its answer, docs/spec.md 4.13) are not the main session speaking.
    */
   spokeSince(chatId: string, at: number, to?: string | null): boolean {
     const row = this.db
       .prepare(
         `SELECT 1 FROM messages m JOIN chats c ON c.id = m.chat_id LEFT JOIN messages q ON q.id = m.reply_to
-         WHERE m.chat_id = ? AND m.direction = 'out' AND m.notice = 0 AND m.state = 'sent' AND m.created_at >= ?
-         AND (? IS NULL OR c.kind = 'dm' OR m.reply_to IS NULL OR q.sender_id = ?) LIMIT 1`,
+         WHERE m.chat_id = ? AND m.direction = 'out' AND m.notice = 0 AND m.state = 'sent' AND m.line_task_id IS NULL
+         AND m.created_at >= ? AND (? IS NULL OR c.kind = 'dm' OR m.reply_to IS NULL OR q.sender_id = ?) LIMIT 1`,
       )
       .get(chatId, at, to ?? null, to ?? null);
     return row !== undefined;

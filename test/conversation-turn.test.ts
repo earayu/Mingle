@@ -74,6 +74,26 @@ describe("answered per conversation turn", () => {
     expect(nudged(current)[0]?.input).not.toContain(id(later));
   });
 
+  it("does not count a line's own words in the chat as the main session answering", async () => {
+    current = await rig(async () => {});
+    const { channel, mingle, agentId } = current;
+    channel.receive({ text: "@alex hello" });
+    await until(() => mingle.store.agentChats(agentId)[0]);
+    const chat = mingle.store.agentChats(agentId)[0]?.id as string;
+    const task = mingle.store.createLineTask({ agentId, title: "t", fromMessage: null, fromChat: chat, brief: "b" });
+    const progress = mingle.store.insertOutbound({
+      chatId: chat,
+      body: "step 2 of 5",
+      replyTo: null,
+      lineTaskId: task.id,
+    });
+    mingle.store.setOutboundResult(progress.id, "sent", "p1");
+    expect(mingle.store.spokeSince(chat, 0)).toBe(false);
+    const said = mingle.store.insertOutbound({ chatId: chat, body: "hi", replyTo: null });
+    mingle.store.setOutboundResult(said.id, "sent", "p2");
+    expect(mingle.store.spokeSince(chat, 0)).toBe(true);
+  });
+
   it("hands what that person sent in a row to the line with one task tell, and the main session is not reminded", async () => {
     const line: string[] = [];
     let task = "";
