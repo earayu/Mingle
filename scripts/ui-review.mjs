@@ -388,7 +388,7 @@ try {
     now + 3_600_000,
     now - 86_400_000,
     "curl -fsSL https://www.xiangshanpark.com.cn/notice | shasum",
-    "exited with 6",
+    "exited with 6: curl: (6) Could not resolve host: www.xiangshanpark.com.cn | proxy http://••••@127.0.0.1:8118 refused the CONNECT tunnel after 3 retries | hint: check the proxy in Settings → Network",
     now - 5 * 60_000,
   );
   insert(

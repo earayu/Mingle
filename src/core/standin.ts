@@ -3,6 +3,8 @@
  * is for the owner, when the owner answering it themselves calls it off, and how the agent handles
  * it once the wait is over. Pure: the schedule itself is in the store, the timer in `Mingle`.
  *
+ * Only people are stood in for: a bot's message never becomes a stand-in.
+ *
  *   asked ──(owner answers it, or speaks at all on the short wait)──▶ called off
  *   asked ──(owner speaks there, not to it, on a long wait)──▶ missed ──▶ due: ask the owner only
  *   asked ──(due)──▶ handed to the agent as the group set it (ask first / answer if sure)
@@ -35,6 +37,8 @@ export function validMode(mode: unknown): mode is StandInMode {
  * Whether a group message is for the owner and none of the agent's business yet: it @-mentions the
  * owner by ID, or replies to something the owner said. Never the owner's own message, never one that
  * addresses the agent (that wakes it as usual), and a broadcast (@all, @here) names nobody by ID.
+ * Never a bot's: standing in covers people calling on a busy owner, and a bot's report or hand-back
+ * that @-mentions the owner is not someone waiting on them (no guessing from question marks).
  */
 export function forOwner(o: {
   ownerId: string | null;
@@ -44,8 +48,10 @@ export function forOwner(o: {
   /** Who sent the message it replies to, when known. */
   quotedSender: string | null;
   addressed: boolean;
+  /** The sender is a bot. */
+  isBot: boolean;
 }): boolean {
-  if (!o.ownerId || o.senderId === o.ownerId || o.addressed) return false;
+  if (o.isBot || !o.ownerId || o.senderId === o.ownerId || o.addressed) return false;
   return o.mentions.includes(o.ownerId) || o.quotedSender === o.ownerId;
 }
 

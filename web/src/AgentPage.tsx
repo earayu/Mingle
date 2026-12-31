@@ -1303,7 +1303,7 @@ const Work = memo(function Work({
                       ) : null}
                       {failureSummary ? (
                         <span
-                          className={`mt-0.5 block line-clamp-2 wrap-anywhere ${status.problem === "failing" ? "text-red" : "text-amber"}`}
+                          className={`mt-0.5 line-clamp-2 wrap-anywhere ${status.problem === "failing" ? "text-red" : "text-amber"}`}
                           title={failureSummary}
                         >
                           {failureSummary}

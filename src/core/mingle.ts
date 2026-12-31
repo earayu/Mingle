@@ -22,6 +22,7 @@ import { type NetworkProxyController, type ProxyTestResult, testProxyConnection 
 import {
   applyProxyAuth,
   buildHarnessProxyEnv,
+  checkProxyEnv,
   decodeProxyAuth,
   detectSystemProxy,
   encodeProxyAuth,
@@ -33,6 +34,7 @@ import {
   type ProxySettings,
   parseBypassList,
   parseProxyUrl,
+  proxySecrets,
   type ResolvedProxy,
   type SystemProxyInfo,
   validateProxyMode,
@@ -2562,6 +2564,7 @@ export class Mingle {
       mentions: (inbound.mentions ?? []).map((m) => m.id),
       quotedSender: quoted ? (quoted.direction === "in" ? quoted.senderId : null) : (inbound.replyToSender ?? null),
       addressed: inbound.addressedToBot,
+      isBot: bot,
     });
     if (!isFor) return false;
     // Only someone who could put the agent to work there: the group let in, the person not turned away.
@@ -2574,11 +2577,6 @@ export class Mingle {
       group: group.access,
     });
     if (verdict !== "deliver") return false;
-    // Bots that keep at the owner are held to the same brake as bots that keep at the agent.
-    if (bot) {
-      if (this.botHops.hops(chat.id) >= group.botTurnLimit) return false;
-      this.botHops.woke(chat.id);
-    }
     const waitMs = group.standIn.waitMs;
     const added = this.store.addStandIn({
       messageId: message.id,
@@ -3535,20 +3533,23 @@ export class Mingle {
 
   /**
    * Runs a reminder's check command for an agent: in its home, with a fixed allowlist of Mingle's
-   * own variables (`checkEnvironment`) — never the agent's secret variables and never arbitrary
+   * own variables (`checkEnvironment`) plus the outbound proxy Mingle is set to use
+   * (`checkProxyEnv`) — never the agent's secret variables, `MINGLE_TOKEN` or arbitrary
    * `process.env`, so the command cannot speak as the agent or be handed credentials by accident.
+   * A failure carries the end of its standard error with the proxy's credentials masked.
    */
   async runCheck(agentId: string, command: string, signal?: AbortSignal, match?: string | null): Promise<CheckOutcome> {
     const agent = this.store.agent(agentId);
     if (!agent) throw notFound("agent", agentId);
+    const proxy = this.activeProxy;
     const result = await runCommand(command, {
       cwd: this.homeDir(agent),
-      env: checkEnvironment(),
+      env: { ...checkEnvironment(), ...checkProxyEnv(proxy, this.store.proxySettings().mode) },
       timeoutMs: CHECK_TIMEOUT_MS,
       maxOutputBytes: CHECK_MAX_OUTPUT,
       ...(signal ? { signal } : {}),
     });
-    return outcome(result, match);
+    return outcome(result, match, proxySecrets(proxy?.url));
   }
 
   /**

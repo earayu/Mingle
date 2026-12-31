@@ -535,3 +535,38 @@ export function buildHarnessProxyEnv(
     no_proxy: bypass,
   };
 }
+
+/**
+ * The proxy variables a reminder's check command runs with (docs/spec.md 4.6): the proxy Mingle
+ * itself goes out through — manual, the shell's or the system's — whether or not it is passed to
+ * harnesses, since the check is Mingle's own outbound probe. Nothing when the proxy is off.
+ */
+export function checkProxyEnv(resolved: ResolvedProxy | null, mode: ProxyMode): Record<string, string> {
+  return buildHarnessProxyEnv(resolved, { mode, passToHarness: true, shellEnv: {} });
+}
+
+/**
+ * The parts of a proxy URL that must never show up in a check's failure reason: the whole URL, its
+ * user info and its password, raw and percent-decoded.
+ */
+export function proxySecrets(url: string | null | undefined): string[] {
+  if (!url) return [];
+  const secrets = [url];
+  try {
+    const parsed = new URL(url);
+    if (parsed.password) {
+      secrets.push(parsed.password, `${parsed.username}:${parsed.password}`);
+      try {
+        secrets.push(decodeURIComponent(parsed.password));
+      } catch {
+        // Not valid percent-encoding: the raw form is masked already.
+      }
+    } else if (parsed.username) {
+      // A token-only proxy (`http://<token>@host`) carries its secret as the user name.
+      secrets.push(parsed.username);
+    }
+  } catch {
+    // Not a URL we can take apart: the whole string is masked.
+  }
+  return secrets;
+}

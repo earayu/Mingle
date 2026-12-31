@@ -5,7 +5,14 @@ import { type Rig, rig, runCli, until } from "./helpers.ts";
 
 /** Handling what @-mentions the owner in a group (docs/spec.md 4.2 "替我处理"). */
 describe("stand-in rules", () => {
-  const base = { ownerId: "boss", senderId: "u1", mentions: [] as string[], quotedSender: null, addressed: false };
+  const base = {
+    ownerId: "boss",
+    senderId: "u1",
+    mentions: [] as string[],
+    quotedSender: null,
+    addressed: false,
+    isBot: false,
+  };
 
   it("is for the owner when it @s them or replies to them, never their own or one to the agent", () => {
     expect(forOwner({ ...base, mentions: ["boss"] })).toBe(true);
@@ -16,6 +23,11 @@ describe("stand-in rules", () => {
     expect(forOwner({ ...base, senderId: "boss", mentions: ["boss"] })).toBe(false);
     expect(forOwner({ ...base, mentions: ["boss"], addressed: true })).toBe(false);
     expect(forOwner({ ...base, ownerId: null, mentions: ["boss"] })).toBe(false);
+  });
+
+  it("never stands in for a bot, whatever it says", () => {
+    expect(forOwner({ ...base, isBot: true, mentions: ["boss"] })).toBe(false);
+    expect(forOwner({ ...base, isBot: true, quotedSender: "boss" })).toBe(false);
   });
 
   it("calls it off on any word on the short wait, only on an answer on a long one", () => {
@@ -236,6 +248,24 @@ describe("handling mentions of the owner", () => {
     await sleep(200);
     expect(pending(r, chat)).toHaveLength(0);
     // Hearing everything is off in this group, and a mention of the owner still waits.
+    ask(r);
+    await until(() => pending(r, chat).length === 1);
+  });
+
+  it("lets a bot that @s the owner go by: no wait, no hand-over", async () => {
+    const { r, chat } = await setup();
+    r.channel.receive({
+      text: "@Boss done: the report is uploaded. Anything else?",
+      addressedToBot: false,
+      mentions: ownerMention,
+      sender: { id: "b1", name: "Reporter", isBot: true },
+    });
+    await sleep(200);
+    expect(pending(r, chat)).toHaveLength(0);
+    r.mingle.fireStandIns(Date.now() + 16_000);
+    await sleep(200);
+    expect(standIns).toHaveLength(0);
+    // A person asking the same still waits.
     ask(r);
     await until(() => pending(r, chat).length === 1);
   });

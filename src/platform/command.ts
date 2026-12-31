@@ -9,6 +9,11 @@ export interface CommandResult {
   readonly code: number | null;
   /** What it printed; empty when the run was killed, so nothing half-collected leaks out. */
   readonly stdout: string;
+  /**
+   * The end of what it printed to standard error (at most `STDERR_TAIL_BYTES`), only when it exited
+   * on its own with a non-zero code; absent on success and on a killed run. Raw: redact before use.
+   */
+  readonly stderr?: string;
   readonly killed?: KillReason;
 }
 
@@ -23,6 +28,8 @@ export interface CommandOptions {
 
 /** How long after a kill we still wait for `close` before letting the pipes go anyway. */
 const KILL_GRACE_MS = 5_000;
+/** How much of the end of standard error a failed run keeps in memory: enough for its last lines. */
+export const STDERR_TAIL_BYTES = 8 * 1024;
 
 /** Variables a check command may see: enough to find tools and behave, nothing per-agent or secret. */
 const BASE_ENV = ["PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TZ", "TMPDIR", "TMP", "TEMP"];
@@ -62,8 +69,9 @@ export function checkEnvironment(
 }
 
 /**
- * Runs one shell command (/bin/sh on POSIX, cmd.exe on Windows) and collects its standard output;
- * standard error is drained and dropped, so nothing a command complains about is kept. On a
+ * Runs one shell command (/bin/sh on POSIX, cmd.exe on Windows) and collects its standard output.
+ * Of standard error only a bounded tail is held while it runs, and handed back only when the command
+ * exits non-zero on its own — a successful or killed run keeps none of it. On a
  * timeout, too much output or an abort the whole process tree is killed — a process group on
  * POSIX, `taskkill /T` on Windows — so a `curl` behind a pipe does not outlive it; a detached
  * descendant is best-effort only. The promise resolves even if descendants hold the pipes open
@@ -83,8 +91,9 @@ export function runCommand(command: string, options: CommandOptions): Promise<Co
         shell: true,
         cwd: options.cwd,
         env: options.env,
-        // stderr goes nowhere: it can carry a tool's own secrets and is never kept.
-        stdio: ["ignore", "pipe", "ignore"],
+        // stderr is read only for a failed run's last lines; it can carry a tool's own secrets,
+        // so the caller redacts it and nothing of it survives a run that exits 0.
+        stdio: ["ignore", "pipe", "pipe"],
         // Its own process group, so a kill reaches everything the shell started.
         detached: posix,
         windowsHide: true,
@@ -95,6 +104,8 @@ export function runCommand(command: string, options: CommandOptions): Promise<Co
     }
     const out: Buffer[] = [];
     let outBytes = 0;
+    // A rolling tail of standard error: only the last STDERR_TAIL_BYTES are ever held.
+    let err = Buffer.alloc(0);
     let killed: KillReason | undefined;
     let done = false;
     let killTimer: NodeJS.Timeout | undefined;
@@ -136,6 +147,7 @@ export function runCommand(command: string, options: CommandOptions): Promise<Co
       // release the stream and finish with what we know.
       killTimer = setTimeout(() => {
         child.stdout?.destroy();
+        child.stderr?.destroy();
         finish(null);
       }, KILL_GRACE_MS);
       killTimer.unref?.();
@@ -148,6 +160,10 @@ export function runCommand(command: string, options: CommandOptions): Promise<Co
       if (outBytes > options.maxOutputBytes) kill("output_too_large");
       else out.push(chunk);
     });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      err = Buffer.concat([err, chunk]);
+      if (err.length > STDERR_TAIL_BYTES) err = err.subarray(err.length - STDERR_TAIL_BYTES);
+    });
     const finish = (code: number | null, spawnFailed?: boolean) => {
       if (done) return;
       done = true;
@@ -155,10 +171,12 @@ export function runCommand(command: string, options: CommandOptions): Promise<Co
       if (killTimer) clearTimeout(killTimer);
       options.signal?.removeEventListener("abort", onAbort);
       const reason = killed ?? (spawnFailed ? ("spawn_failed" as const) : undefined);
+      const failed = !reason && code !== 0;
       resolve({
         code: reason ? null : code,
         // Nothing half-collected leaves with a killed run.
         stdout: reason ? "" : Buffer.concat(out).toString("utf8"),
+        ...(failed && err.length > 0 ? { stderr: err.toString("utf8") } : {}),
         ...(reason ? { killed: reason } : {}),
       });
     };
