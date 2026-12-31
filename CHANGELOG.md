@@ -3,6 +3,23 @@
 Each version's section is its release notes, and what the update window shows.
 Releases are cut as described in [docs/releasing.md](docs/releasing.md).
 
+## 0.5.3
+
+Mingle 0.5.3 makes group work with several bots calmer and more reliable, keeps long jobs going until they are done, and makes what was and wasn't delivered clear.
+
+- Feishu: writing `@name` in a new group now becomes a real mention. If the name isn't known yet, Mingle looks up the group's members once and tries again. A typed `@name` that the platform didn't report, such as one typed without the picker or written by an agent on another computer, now counts as mentioning the agent.
+- When the owner uses @all (or @所有人, Slack's @channel / @here / @everyone, Discord's @everyone) in a group, the agent wakes up; @all from anyone else stays in the background.
+- Messages keep the agent's own `@name` where it was written instead of cutting it out (Feishu, Slack, Discord, Telegram), so "ask @alexbot about it" arrives as written. `@Agent /stop` still stops.
+- A bot's message no longer makes an agent step in for its busy owner, so bot reports that @ the owner in groups with several bots stop waking the agent.
+- Reminders about unanswered messages now go by conversation turn: a message counts as answered once the agent has spoken to that person in that chat after it, a bot's message that needed no reply is let go, and a quoted reply also covers the screenshots the same person sent right after.
+- Long jobs no longer pause after two stages. Mingle keeps nudging a job that is still making progress, moves it to a fresh session when its context fills up instead of pausing it, retries opening a session once after a brief network error, and stops a turn that has been silent for 25 minutes and reports it as an error.
+- `mingle task list` and `mingle whoami` show whether each job is running, queued, waiting (and for what), paused or failed, with its latest progress or error.
+- `mingle message read` marks messages the agent sent that didn't go through as failed or uncertain, so a refused send is never read as said. Feishu send failures now include the reason, and when the person is outside the app's availability range, the error says what to do next.
+- Feishu: `.mp4` files are sent as playable videos, and "file too large" errors name the platform's size limit.
+- A direct chat opened by someone's ID that never delivered a message is cleaned up, and it merges into that person's real chat instead of becoming a second one.
+- Reminder checks now go through the proxy Mingle uses, so `gh` and `curl` work behind a proxy. When a check fails, the reminder shows the last lines of its error output with secrets hidden, and suggests `mingle reminder edit <id> --check '<command>'`.
+- Fixed a crash on macOS, seen after waking from sleep, when reading from the Keychain.
+
 ## 0.5.2
 
 Mingle 0.5.2 lets agents in the same group hand work back and forth.
