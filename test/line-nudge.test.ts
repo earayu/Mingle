@@ -1,9 +1,9 @@
 import { join } from "node:path";
 import type { ScriptedTurn } from "@botiverse/oar/testing";
 import { afterEach, describe, expect, it } from "vitest";
-import { LINE_NUDGES, Lines } from "../src/core/lines.ts";
+import { LINE_EMPTY_NUDGES, LINE_FULL_ROLLOVERS, LINE_WORK_NUDGES, Lines, substantive } from "../src/core/lines.ts";
 import { renderManual } from "../src/core/manual.ts";
-import type { Harness, HarnessEvents } from "../src/harness/harness.ts";
+import type { Harness, HarnessEvents, OpenOptions } from "../src/harness/harness.ts";
 import { messageIds, type Rig, rig, runCli, until } from "./helpers.ts";
 
 /**
@@ -26,6 +26,85 @@ const NUDGE = "[mingle] Your turn ended";
 /** A command the line runs as a tool call, as a real harness reports it: the turn is not empty. */
 const sh = (t: ScriptedTurn, args: string[], stdin?: string) =>
   t.tool("Bash", `"$MINGLE_CLI" ${args.join(" ")}`, () => runCli(env(t), args, stdin));
+
+/**
+ * A line driven by hand: a harness whose turns start when input is delivered and end when the test
+ * says so, with a context that can be made full, background work and sessions that fail to open.
+ */
+async function fake(options: { stallMs?: number } = {}) {
+  current = await rig(async () => {});
+  const { channel, mingle, agentId } = current;
+  channel.receive({ text: "@Alex hi" });
+  await until(() => mingle.store.agentChats(agentId).length > 0);
+  const chat = mingle.store.agentChats(agentId)[0];
+  const from = mingle.store.chatMessages(chat?.id as string, 1)[0]?.id as string;
+  let events: HarnessEvents | undefined;
+  let aborts = 0;
+  const state = {
+    mingle,
+    inputs: [] as string[],
+    opens: [] as { resume: string | null | undefined }[],
+    notes: [] as string[],
+    settled: [] as string[],
+    failures: [] as string[],
+    full: false,
+    background: 0,
+    events: () => events as HarnessEvents,
+    aborted: () => aborts,
+    task: () =>
+      mingle.store.createLineTask({
+        agentId,
+        title: "Job",
+        fromMessage: from,
+        fromChat: chat?.id as string,
+        brief: "go",
+      }),
+    lines: undefined as unknown as Lines,
+  };
+  let n = 0;
+  const harness = {
+    open: async (o: OpenOptions, e: HarnessEvents) => {
+      state.opens.push({ resume: o.resume });
+      const failure = state.failures.shift();
+      if (failure) throw new Error(failure);
+      events = e;
+      const id = `s${++n}`;
+      return {
+        id,
+        resumed: Boolean(o.resume),
+        deliver: async (input: string) => {
+          state.inputs.push(input);
+          e.onTurnStarted();
+          return { outcome: "prompted" as const };
+        },
+        contextTokens: () => (state.full ? 999 : 10),
+        contextWindow: () => 1000,
+        background: () => state.background,
+        abort: async () => {
+          aborts++;
+          return true;
+        },
+        dispose: async () => {},
+      };
+    },
+  } as unknown as Harness;
+  state.lines = new Lines({
+    store: mingle.store,
+    harness,
+    dir: () => join(current?.home as string, "lines-fake"),
+    manual: () => "",
+    env: () => ({}),
+    agentEnv: () => undefined,
+    note: (_id, body) => state.notes.push(body),
+    unanswered: () => [],
+    paused: () => false,
+    onSettled: (_id, outcome) => state.settled.push(outcome),
+    settleMs: 50,
+    retryMs: 0,
+    ...(options.stallMs !== undefined ? { stallMs: options.stallMs } : {}),
+  });
+  return state;
+}
 
 /** The main session hands "Build the CRM" to a line and acknowledges it. */
 async function handOff(t: ScriptedTurn): Promise<void> {
@@ -167,71 +246,156 @@ describe("a line that stops short", () => {
     expect(mingle.store.taskById(task)?.waitingFor).toBeNull();
   });
 
-  it("is told to carry on a second time only after a turn that did real work", async () => {
-    current = await rig(async () => {});
-    const { channel, mingle, agentId } = current;
-    channel.receive({ text: "@Alex hi" });
-    await until(() => mingle.store.agentChats(agentId).length > 0);
-    const chat = mingle.store.agentChats(agentId)[0];
-    const from = mingle.store.chatMessages(chat?.id as string, 1)[0]?.id as string;
-    let events: HarnessEvents | undefined;
-    const inputs: string[] = [];
-    const harness = {
-      open: async (_options: unknown, e: HarnessEvents) => {
-        events = e;
-        return {
-          id: "s1",
-          resumed: false,
-          deliver: async (input: string) => {
-            inputs.push(input);
-            e.onTurnStarted();
-            return { outcome: "prompted" as const };
-          },
-          abort: async () => false,
-          dispose: async () => {},
-        };
-      },
-    } as unknown as Harness;
-    const lines = new Lines({
-      store: mingle.store,
-      harness,
-      dir: () => join(current?.home as string, "lines-nudge"),
-      manual: () => "",
-      env: () => ({}),
-      agentEnv: () => undefined,
-      note: () => {},
-      unanswered: () => [],
-      paused: () => false,
-    });
-    const task = mingle.store.createLineTask({
-      agentId,
-      title: "Job",
-      fromMessage: from,
-      fromChat: chat?.id as string,
-      brief: "go",
-    });
+  it("keeps a line that works in stages going, and pauses one that only talks", async () => {
+    const f = await fake();
+    const { lines, inputs, mingle } = f;
+    const task = f.task();
     lines.start(task);
     await until(() => inputs.length === 1);
-    events?.onTurnEnded({ kind: "completed" });
-    await until(() => inputs.length === 2);
-    // The nudged turn works (a tool call) but stops short again: one more nudge.
-    events?.onAction?.("Bash", JSON.stringify({ command: "lark base create" }));
-    events?.onTurnEnded({ kind: "completed" });
-    await until(() => inputs.length === 3);
-    expect(LINE_NUDGES).toBe(2);
-    events?.onAction?.("Bash", JSON.stringify({ command: "lark table create" }));
-    events?.onTurnEnded({ kind: "completed" });
-    // That was the last: it rests as paused.
+    // Five stages of real work, each ending the turn with the task open: never paused.
+    for (let stage = 1; stage <= 5; stage++) {
+      f.events().onAction?.("Bash", JSON.stringify({ command: `lark table create stage-${stage}` }));
+      f.events().onTurnEnded({ kind: "completed" });
+      await until(() => inputs.length === stage + 1);
+      expect(inputs[stage]).toContain(NUDGE);
+    }
+    expect(mingle.store.taskById(task.id)?.lineState).toBe("running");
+    // A turn that only talks (a mingle command, no work) is told once more; the next one rests.
+    f.events().onAction?.("Bash", '"$MINGLE_CLI" message send');
+    f.events().onTurnEnded({ kind: "completed" });
+    await until(() => inputs.length === 7);
+    f.events().onTurnEnded({ kind: "completed" });
     await until(() => mingle.store.taskById(task.id)?.lineState === "idle");
-    expect(inputs).toHaveLength(3);
+    expect(inputs).toHaveLength(7);
+    expect(LINE_EMPTY_NUDGES).toBe(1);
 
     // A follow-up gives it nudges again; a failed turn or an empty one is never nudged.
     lines.wake(task.id, "any news?");
-    await until(() => inputs.length === 4);
-    events?.onTurnEnded({ kind: "completed", empty: true });
+    await until(() => inputs.length === 8);
+    f.events().onTurnEnded({ kind: "completed", empty: true });
     await until(() => mingle.store.taskById(task.id)?.lineState === "idle");
-    expect(inputs).toHaveLength(4);
+    expect(inputs).toHaveLength(8);
     await lines.close();
+  });
+
+  it("stops nudging a line that works without end at the safety bound", async () => {
+    const f = await fake();
+    const { lines, inputs, mingle } = f;
+    const task = f.task();
+    lines.start(task);
+    await until(() => inputs.length === 1);
+    for (let i = 1; i <= LINE_WORK_NUDGES; i++) {
+      f.events().onAction?.("Write", JSON.stringify({ file_path: `f${i}.ts` }));
+      f.events().onTurnEnded({ kind: "completed" });
+      await until(() => inputs.length === i + 1);
+    }
+    f.events().onAction?.("Write", JSON.stringify({ file_path: "last.ts" }));
+    f.events().onTurnEnded({ kind: "completed" });
+    await until(() => mingle.store.taskById(task.id)?.lineState === "idle");
+    expect(inputs).toHaveLength(LINE_WORK_NUDGES + 1);
+    await lines.close();
+  });
+
+  it("carries a full session's open work on in a fresh one, a bounded number of times", async () => {
+    const f = await fake();
+    const { lines, inputs, opens, mingle } = f;
+    const task = f.task();
+    lines.start(task);
+    await until(() => inputs.length === 1);
+    // The context fills up while the task is open and nothing else waits: a fresh session, from the brief.
+    for (let i = 1; i <= LINE_FULL_ROLLOVERS; i++) {
+      f.full = true;
+      f.events().onAction?.("Bash", JSON.stringify({ command: "pnpm test" }));
+      f.events().onTurnEnded({ kind: "completed" });
+      await until(() => inputs.length === i + 1);
+      f.full = false;
+      expect(opens.at(-1)).toMatchObject({ resume: null });
+      expect(inputs[i]).toContain("[task=");
+      expect(inputs[i]).toContain("ran out of context");
+      expect(mingle.store.taskById(task.id)?.lineState).toBe("running");
+    }
+    // Full again: no loop, it rests.
+    f.full = true;
+    f.events().onTurnEnded({ kind: "completed" });
+    await until(() => mingle.store.taskById(task.id)?.lineState === "idle");
+    expect(inputs).toHaveLength(LINE_FULL_ROLLOVERS + 1);
+
+    // A turn too large for the context goes on in a fresh session too, instead of an error.
+    f.full = false;
+    lines.wake(task.id, "go on");
+    await until(() => inputs.length === LINE_FULL_ROLLOVERS + 2);
+    f.events().onTurnEnded({ kind: "failed", failure: "input_too_large" });
+    await until(() => inputs.length === LINE_FULL_ROLLOVERS + 3);
+    expect(inputs.at(-1)).toContain("ran out of context (input too large)");
+    expect(mingle.store.taskById(task.id)?.lineState).toBe("running");
+    await lines.close();
+  });
+
+  it("tries a session that timed out opening once more, and reports one that fails again", async () => {
+    const f = await fake();
+    const { lines, inputs, opens, notes, mingle } = f;
+    const task = f.task();
+    f.failures.push("ACP request session/new timed out after 30000ms");
+    lines.start(task);
+    await until(() => inputs.length === 1);
+    expect(opens).toHaveLength(2);
+    expect(mingle.store.taskById(task.id)?.lineState).toBe("running");
+    expect(notes).toHaveLength(0);
+    f.events().onAction?.("Bash", '"$MINGLE_CLI" task done');
+    mingle.store.setTaskStatus(task.agentId, task.id, "done");
+    f.events().onTurnEnded({ kind: "completed" });
+    await until(() => mingle.store.taskById(task.id)?.lineState === "idle");
+
+    // Twice in a row: an error, and the main session hears of it.
+    const second = f.task();
+    f.failures.push("write EPIPE", "write EPIPE");
+    lines.start(second);
+    await until(() => mingle.store.taskById(second.id)?.lineState === "error");
+    expect(mingle.store.taskById(second.id)?.lineError).toBe("write EPIPE");
+    expect(notes.at(-1)).toContain(`task ${second.id}`);
+    // Not transient: no second try.
+    const third = f.task();
+    const before = opens.length;
+    f.failures.push("unknown model");
+    lines.start(third);
+    await until(() => mingle.store.taskById(third.id)?.lineState === "error");
+    expect(opens.length - before).toBe(1);
+    await lines.close();
+  });
+
+  it("stops a turn that reports nothing for too long and tells the main session", async () => {
+    const f = await fake({ stallMs: 120 });
+    const { lines, inputs, notes, mingle, aborted } = f;
+    const task = f.task();
+    lines.start(task);
+    await until(() => inputs.length === 1);
+    // Activity keeps it alive.
+    for (let i = 0; i < 4; i++) {
+      await new Promise((r) => setTimeout(r, 60));
+      f.events().onActivity?.("thinking");
+    }
+    expect(mingle.store.taskById(task.id)?.lineState).toBe("running");
+    // Background work is not being stuck.
+    f.background = 1;
+    await new Promise((r) => setTimeout(r, 300));
+    expect(mingle.store.taskById(task.id)?.lineState).toBe("running");
+    f.background = 0;
+    await until(() => mingle.store.taskById(task.id)?.lineState === "error");
+    expect(mingle.store.taskById(task.id)?.lineError).toContain("no progress");
+    expect(aborted()).toBe(1);
+    expect(notes.at(-1)).toContain(`task ${task.id}`);
+    expect(f.settled).toContain("failed");
+    await lines.close();
+  });
+
+  it("tells real work from talk", () => {
+    expect(substantive(JSON.stringify({ command: "pnpm test" }))).toBe(true);
+    expect(substantive(JSON.stringify({ file_path: "a.ts" }))).toBe(true);
+    expect(substantive(undefined)).toBe(true);
+    expect(substantive('"$MINGLE_CLI" message send')).toBe(false);
+    expect(substantive('"$MINGLE_CLI" task status "half way"')).toBe(false);
+    expect(substantive("/opt/mingle/cli.js whoami", "/opt/mingle/cli.js")).toBe(false);
+    expect(substantive('"$MINGLE_CLI" task done t1')).toBe(true);
   });
 
   it("tells a line to keep working until done, and to say what it waits for before it stops", () => {
