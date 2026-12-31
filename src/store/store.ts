@@ -750,6 +750,24 @@ export class Store {
       }
       return this.chat(String(existing.id)) as Chat;
     }
+    // A direct chat the agent opened by the person's ID (Feishu's `ou_…`), before the platform
+    // named the chat: the person writing back in it is the same chat, under its own ID now. One
+    // person, one direct chat, never two (docs/spec.md 5.3).
+    if (input.kind === "dm" && input.peerId && input.peerId !== input.platformId) {
+      const opened = this.db
+        .prepare(
+          "SELECT id FROM chats WHERE connection_id = ? AND kind = 'dm' AND platform_id = ? AND (peer_id = ? OR peer_id IS NULL) LIMIT 1",
+        )
+        .get(input.connectionId, input.peerId, input.peerId) as { id: string } | undefined;
+      if (opened) {
+        this.db
+          .prepare(
+            "UPDATE chats SET platform_id = ?, peer_id = ?, name = coalesce(?, name), updated_at = ? WHERE id = ?",
+          )
+          .run(input.platformId, input.peerId, input.name ?? null, t, opened.id);
+        return this.chat(opened.id) as Chat;
+      }
+    }
     const id = this.mint("chats", "c", 4);
     this.db
       .prepare(
@@ -783,14 +801,56 @@ export class Store {
 
   /**
    * The platform named the chat once it existed: a direct chat opened by addressing the person gets
-   * the chat's own ID, so their replies land in it. Kept as it was if another chat already has that ID.
+   * the chat's own ID, so their replies land in it. Where another direct chat already has that ID
+   * (the person wrote first, under it), the two are one chat: what was said in this one moves
+   * there and this one goes. Returns the ID of the chat that stays.
    */
-  renameChatPlatformId(id: string, platformId: string): void {
+  renameChatPlatformId(id: string, platformId: string): string {
     try {
       this.db.prepare("UPDATE chats SET platform_id = ?, updated_at = ? WHERE id = ?").run(platformId, this.now(), id);
+      return id;
     } catch (error) {
       if (!isUniqueViolation(error)) throw error;
     }
+    const from = this.chat(id);
+    const into = from && this.chatByPlatformId(from.connectionId, platformId);
+    if (!from || !into || into.id === id || from.kind !== "dm" || into.kind !== "dm") return id;
+    this.db.exec("BEGIN");
+    try {
+      // A message both already hold by its platform ID stays behind and goes with this chat.
+      this.db.prepare("UPDATE OR IGNORE messages SET chat_id = ? WHERE chat_id = ?").run(into.id, id);
+      this.db.prepare("UPDATE tasks SET from_chat = ? WHERE from_chat = ?").run(into.id, id);
+      this.db.prepare("UPDATE tasks SET thread_chat = ? WHERE thread_chat = ?").run(into.id, id);
+      this.db.prepare("UPDATE reminders SET chat_id = ? WHERE chat_id = ?").run(into.id, id);
+      this.db
+        .prepare("UPDATE chats SET peer_id = coalesce(peer_id, ?), updated_at = ? WHERE id = ?")
+        .run(from.peerId, this.now(), into.id);
+      this.db.prepare("DELETE FROM chats WHERE id = ?").run(id);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+    return into.id;
+  }
+
+  /**
+   * A direct chat the agent opened by the person's ID (the platform has not named it yet) that
+   * holds nothing anyone saw: no message from the person, and nothing of the agent's that went out
+   * (only refused sends). The trace of a first message that never arrived.
+   */
+  isUnopenedDirect(id: string): boolean {
+    const chat = this.chat(id);
+    if (chat?.kind !== "dm" || chat.platformId !== chat.peerId || chat.note?.trim()) return false;
+    const row = this.db
+      .prepare("SELECT 1 FROM messages WHERE chat_id = ? AND (direction = 'in' OR state != 'failed') LIMIT 1")
+      .get(id);
+    return row === undefined;
+  }
+
+  /** Remove a chat and everything in it. Only for a direct chat that never opened (`isUnopenedDirect`). */
+  deleteChat(id: string): void {
+    this.db.prepare("DELETE FROM chats WHERE id = ?").run(id);
   }
 
   chat(id: string): Chat | undefined {

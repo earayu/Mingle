@@ -58,6 +58,11 @@ export interface Capabilities {
   readonly threads?: true;
   /** Largest text body one message can carry; longer bodies are split by the core. */
   readonly maxTextLength: number;
+  /**
+   * Largest single file the bot can send, where the platform documents one (or the adapter holds
+   * one). Named in the `too_large` error, so the agent knows how small to go. Absent: not known.
+   */
+  readonly maxFileBytes?: number;
 }
 
 // ---------------------------------------------------------------- onboarding
@@ -230,7 +235,11 @@ export interface InboundMessage {
   readonly platformId: string;
   readonly chat: ChatRef;
   readonly sender: Sender;
-  /** Plain text with the bot's own mention removed and other mentions rendered as @name. */
+  /**
+   * Plain text as the person wrote it, every mention rendered as a readable `@name`, the bot's own
+   * included: `@Alex @Bob, talk it over` keeps both names, so the sentence still reads as written.
+   * A platform placeholder (`@_user_1`, `<@U123>`) is never left in, and never cut out leaving a gap.
+   */
   readonly text: string;
   readonly attachments: readonly InboundAttachment[];
   /** Platform id of the message this one quotes or replies to. */
@@ -260,6 +269,12 @@ export interface InboundMessage {
    * book, so the agent can mention them back by name, other bots included.
    */
   readonly mentions?: readonly Sender[];
+  /**
+   * The message calls on everyone in the group (`@所有人`, `@all`, `<!channel>`, `@everyone`), as the
+   * platform reports it. The core also reads a plain `@all` in the text. From the owner it wakes the
+   * agent like an @-mention; from anyone else it stays background (docs/spec.md 4.2).
+   */
+  readonly mentionAll?: boolean;
   readonly sentAt: number;
   /**
    * Read from the chat's history when the bot joined, not delivered as it was sent. The core keeps
@@ -328,6 +343,11 @@ export type SendResult =
       readonly retryable: boolean;
       /** The platform's own error code, for the agent and the owner to act on. Never a secret. */
       readonly detail?: string;
+      /**
+       * What to do about it, where the platform knows better than the generic advice for `code`
+       * (a Feishu bot whose availability range leaves the person out). Plain English, one sentence.
+       */
+      readonly next?: string;
       /**
        * The text is out and only the files failed. A retry must send the files alone, or the
        * person sees the text twice. `platformId` is the text's message.

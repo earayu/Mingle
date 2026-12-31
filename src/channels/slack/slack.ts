@@ -593,7 +593,12 @@ export async function toInbound(
       ? { platformId: `${event.channel}:${root}`, kind: "thread", parent: { platformId: event.channel } }
       : { platformId: event.channel, kind: "group" };
 
-  let text = raw.replaceAll(`<@${botUserId}>`, "");
+  // The bot's own mention reads as its name, where the person wrote it, like everyone else's.
+  const selfName = mentioned ? await nameOf(botUserId) : "";
+  let text = raw.replace(new RegExp(`<@${botUserId}(?:\\|[^>]*)?>`, "g"), selfName ? `@${selfName}` : "");
+  // `<!channel>`, `<!here>`, `<!everyone>`: a call on everyone in the channel.
+  const everyone = /<!(?:channel|here|everyone)(?:\|[^>]*)?>/.test(raw);
+  text = text.replace(/<!(channel|here|everyone)(?:\|[^>]*)?>/g, "@$1");
   const others: { id: string; name: string; isBot: boolean }[] = [];
   for (const match of [...text.matchAll(/<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g)]) {
     const id = match[1] as string;
@@ -635,6 +640,7 @@ export async function toInbound(
     addressedToBot: addressed,
     mentioned,
     ...(others.length ? { mentions: others } : {}),
+    ...(!dm && everyone ? { mentionAll: true } : {}),
     sentAt: Math.round(Number(event.ts) * 1000),
   };
 }

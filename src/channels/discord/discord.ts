@@ -62,6 +62,8 @@ const CAPABILITIES: Capabilities = {
   threads: true,
   // A message holds 2,000 characters; leave room for what the adapter adds.
   maxTextLength: 1_900,
+  // MAX_UPLOAD below: what a bot may attach without a boosted server.
+  maxFileBytes: 10 * 1024 * 1024,
 };
 
 const INTENT = {
@@ -128,6 +130,8 @@ export interface DiscordMessage {
   attachments?: DiscordAttachment[];
   message_reference?: { message_id?: string };
   referenced_message?: { author?: DiscordUser } | null;
+  /** `@everyone` or `@here` in it, as Discord reports it. */
+  mention_everyone?: boolean;
 }
 interface DiscordChannel {
   id: string;
@@ -661,7 +665,10 @@ export function toInbound(message: DiscordMessage, botId: string, chat: ChatRef)
   const typed = new RegExp(`<@!?${botId}>`).test(message.content);
   const repliedToMe = message.referenced_message?.author?.id === botId;
 
-  let text = message.content.replace(new RegExp(`<@!?${botId}>`, "g"), "");
+  // The bot's own mention reads as its name, where the person wrote it, like everyone else's.
+  const self = (message.mentions ?? []).find((u) => u.id === botId);
+  const selfName = self ? displayName(self, self.member) : "";
+  let text = message.content.replace(new RegExp(`<@!?${botId}>`, "g"), selfName ? `@${selfName}` : "");
   const others: { id: string; name: string; isBot: boolean }[] = [];
   for (const u of message.mentions ?? []) {
     if (u.id === botId) continue;
@@ -693,6 +700,7 @@ export function toInbound(message: DiscordMessage, botId: string, chat: ChatRef)
     addressedToBot: chat.kind === "dm" || mentioned || repliedToMe,
     mentioned: typed,
     ...(others.length ? { mentions: others } : {}),
+    ...(chat.kind !== "dm" && message.mention_everyone ? { mentionAll: true } : {}),
     sentAt: Date.parse(message.timestamp) || Date.now(),
   };
 }

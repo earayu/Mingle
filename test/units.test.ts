@@ -514,7 +514,7 @@ describe("telegram toInbound", () => {
   const group = { id: -100, type: "supergroup" as const, title: "Weekend hikes" };
   const from = { id: 7, is_bot: false, first_name: "Zhang", last_name: "San" };
 
-  it("strips the bot mention and marks the message as addressed", () => {
+  it("keeps the bot mention as written and marks the message as addressed", () => {
     const text = "@alex_bot what is the weather?";
     const inbound = toInbound(
       { message_id: 5, from, chat: group, date: 1, text, entities: [{ type: "mention", offset: 0, length: 9 }] },
@@ -522,7 +522,7 @@ describe("telegram toInbound", () => {
     );
     expect(inbound).toMatchObject({
       platformId: "5",
-      text: "what is the weather?",
+      text: "@alex_bot what is the weather?",
       addressedToBot: true,
       chat: { platformId: "-100", kind: "group", name: "Weekend hikes" },
       sender: { id: "7", name: "Zhang San", isBot: false },

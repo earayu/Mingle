@@ -56,6 +56,7 @@ const CAPABILITIES: Capabilities = {
   fileDownload: true,
   listMembers: false,
   maxTextLength: MAX_TEXT,
+  maxFileBytes: MAX_FILE_BYTES,
 };
 
 type Fetch = typeof fetch;

@@ -56,6 +56,7 @@ const CAPABILITIES: Capabilities = {
   // In groups, through the reply address of a recent message there (see sendBySession).
   mentions: true,
   maxTextLength: 5000,
+  maxFileBytes: MAX_MEDIA_BYTES,
 };
 
 type Fetch = typeof fetch;

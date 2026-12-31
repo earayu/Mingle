@@ -97,7 +97,13 @@ describe("telegram messages", () => {
       message({ text: "@alexbot  where to?", entities: [{ type: "mention", offset: 0, length: 8 }] }),
       me,
     );
-    expect(mention).toMatchObject({ text: "where to?", addressedToBot: true });
+    // The bot's own mention stays where it was written; `@alexbot /stop` is still read as /stop by the core.
+    expect(mention).toMatchObject({ text: "@alexbot where to?", addressedToBot: true });
+    const midSentence = toInbound(
+      message({ text: "ask @alexbot about it", entities: [{ type: "mention", offset: 4, length: 8 }] }),
+      me,
+    );
+    expect(midSentence).toMatchObject({ text: "ask @alexbot about it", mentioned: true });
 
     expect(toInbound(message({ text: "/stop@AlexBot" }), me)).toMatchObject({ text: "/stop", addressedToBot: true });
 
@@ -191,7 +197,7 @@ describe("telegram connection", () => {
     const connection = await telegramChannel({ fetch: bot.fetchImpl }).connect({ token: TOKEN }, rec.events);
     expect(connection.bot).toEqual({ id: "99", name: "@AlexBot" });
     await until(() => rec.memberships.length === 2);
-    expect(rec.messages.map((m) => m.text)).toEqual(["hi"]);
+    expect(rec.messages.map((m) => m.text)).toEqual(["@AlexBot hi"]);
     expect(rec.memberships).toEqual([
       { chat: "-100", joined: true },
       { chat: "-100", joined: false },

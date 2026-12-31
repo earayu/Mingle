@@ -19,6 +19,7 @@ import {
   postResources,
   rawEvent,
   readableForwarded,
+  sendFailure,
   stripParagraphs,
   toInbound,
 } from "../src/channels/feishu/feishu.ts";
@@ -382,7 +383,7 @@ describe("feishu toInbound", () => {
     );
   });
 
-  it("keeps the message and key for each attachment, and strips a typed @Name", () => {
+  it("keeps the message and key for each attachment, and the @Name as written (MING-310)", () => {
     const inbound = toInbound(
       message({
         content: "@Alex 看看这个路线",
@@ -395,7 +396,7 @@ describe("feishu toInbound", () => {
       bot,
       undefined,
     ) as InboundMessage;
-    expect(inbound.text).toBe("看看这个路线");
+    expect(inbound.text).toBe("@Alex 看看这个路线");
     expect(inbound.replyTo).toBe("om_0");
     expect(inbound.attachments).toEqual([
       { id: "om_1|file|file_k", name: "route.gpx" },
@@ -437,7 +438,7 @@ describe("feishu toInbound", () => {
       true,
     ) as InboundMessage;
     expect(inbound.text).toBe(
-      "精度实验结论\n已读群聊，看到了 b300_job2_run_config.yaml。\n详情见 [实验报告](https://example.com/report)",
+      "精度实验结论\n@Alex 已读群聊，看到了 b300_job2_run_config.yaml。\n详情见 [实验报告](https://example.com/report)",
     );
   });
 
@@ -919,7 +920,7 @@ describe("feishu group messages permission", () => {
       params: { container_id_type: "chat", container_id: "oc_9", sort_type: "ByCreateTimeDesc", page_size: 50 },
     });
     expect(received.map((m) => [m.platformId, m.text, m.sender.name, m.sender.isBot, m.earlier])).toEqual([
-      ["om_2", "周六去哪？", "李四", false, true],
+      ["om_2", "@Alex 周六去哪？", "李四", false, true],
       ["om_3", "deploy failed", "", true, true],
     ]);
     expect(received[0]?.chat).toEqual({ platformId: "oc_9", kind: "group", name: "周末徒步" });
@@ -1455,7 +1456,7 @@ describe("feishu attachments and history (MING-300)", () => {
     await connection.close();
   });
 
-  it("reads a post's @-mentions as one @Name, and leaves no @ where it mentions the bot (MING-308)", async () => {
+  it("reads a post's @-mentions as one @Name, the bot's own kept as written (MING-308, MING-310)", async () => {
     const lark = fakeLark();
     const channel = feishuChannel({ api: fakeApi({ activated: () => true }), createChannel: () => lark.channel });
     const received: InboundMessage[] = [];
@@ -1518,7 +1519,7 @@ describe("feishu attachments and history (MING-300)", () => {
     await until(() => received.length === 2, 2000);
     expect(received[0]?.text).toBe("来啦来啦！@小鸡毛 看下 `a@@b`");
     expect(received[0]?.mentions).toEqual([{ id: "ou_chick", name: "小鸡毛", isBot: false }]);
-    expect(received[1]?.text).toBe("帮我看下");
+    expect(received[1]?.text).toBe("@Alex 帮我看下");
     expect(received[1]?.mentioned).toBe(true);
     await connection.close();
   });
@@ -1636,5 +1637,114 @@ describe("feishu attachments and history (MING-300)", () => {
     expect(received[0]?.attachments).toEqual([{ id: "om_file|file|file_1", name: "a.docx" }]);
     expect(received[1]?.attachments).toEqual([]);
     await connection.close();
+  });
+});
+
+describe("feishu delivery truth and mentions as written (MING-310)", () => {
+  const connect = async (lark: ReturnType<typeof fakeLark>, received: InboundMessage[] = []) =>
+    feishuChannel({ api: fakeApi({ activated: () => true }), createChannel: () => lark.channel }).connect(
+      { appId: "cli_1", appSecret: "s" },
+      { onMessage: (m) => received.push(m), onState: () => {}, onMembership: () => {} },
+    );
+
+  it("names Feishu's code, and says what to do when the person is outside the app's availability range", () => {
+    const outOfRange = Object.assign(new Error("send failed"), {
+      code: "format_error",
+      cause: { response: { status: 400, data: { code: 230013, msg: "Bot has NO availability to this user." } } },
+    });
+    expect(sendFailure(outOfRange)).toMatchObject({
+      kind: "failed",
+      code: "forbidden",
+      retryable: false,
+      detail: "230013 Bot has NO availability to this user.",
+      next: expect.stringContaining("availability range"),
+    });
+    const other = Object.assign(new Error("x"), {
+      code: "format_error",
+      cause: { response: { data: { code: 230099, msg: "Something else" } } },
+    });
+    expect(sendFailure(other)).toEqual({
+      kind: "failed",
+      code: "unknown",
+      retryable: false,
+      detail: "230099 Something else",
+    });
+    expect(sendFailure(Object.assign(new Error("t"), { code: "send_timeout" }))).toEqual({ kind: "uncertain" });
+  });
+
+  it("sends an .mp4 as a video that plays in the chat, and as a file where Feishu will not take it", async () => {
+    const lark = fakeLark();
+    const connection = await connect(lark);
+    const dir = mkdtempSync(join(tmpdir(), "mingle-feishu-"));
+    writeFileSync(join(dir, "demo.mp4"), "mp4");
+    const send = () =>
+      connection.send({
+        chat: { platformId: "oc_1", kind: "group" },
+        text: "",
+        files: [{ path: join(dir, "demo.mp4") }],
+      });
+    expect(await send()).toMatchObject({ kind: "sent" });
+    expect(Object.keys(lark.sent[0]?.input as object)).toEqual(["video"]);
+
+    // The SDK cannot read the video's length: it goes as a file, named as it was.
+    const original = lark.channel.send.bind(lark.channel);
+    lark.channel.send = async (to: string, input: unknown, opts: unknown) => {
+      if ("video" in (input as object)) throw Object.assign(new Error("duration"), { code: "upload_failed" });
+      return original(to, input as never, opts as never);
+    };
+    expect(await send()).toMatchObject({ kind: "sent" });
+    expect(lark.sent[1]?.input).toMatchObject({ file: { fileName: "demo.mp4" } });
+
+    // A send that may have gone through is not sent again as a file.
+    lark.channel.send = async () => {
+      throw Object.assign(new Error("timeout"), { code: "send_timeout" });
+    };
+    expect(await send()).toEqual({ kind: "uncertain" });
+    rmSync(dir, { recursive: true, force: true });
+    await connection.close();
+  });
+
+  it("keeps @Alex where the person wrote it in a live message, and reports @所有人", async () => {
+    const lark = fakeLark();
+    const received: InboundMessage[] = [];
+    const connection = await connect(lark, received);
+    const text = (id: string, content: string, mentions: { key: string; id?: string; name: string }[]) => ({
+      sender: { sender_id: { open_id: "ou_user" }, sender_type: "user" },
+      message: {
+        message_id: id,
+        chat_id: "oc_1",
+        chat_type: "group",
+        message_type: "text",
+        content: JSON.stringify({ text: content }),
+        mentions: mentions.map((m) => ({ key: m.key, id: { open_id: m.id ?? "" }, name: m.name })),
+      },
+    });
+    const emit = async (raw: ReturnType<typeof text>) => {
+      const event = raw as unknown as sdk.RawMessageEvent;
+      // As the SDK hands it over: this bot's mention cut out of the text.
+      const normalized = await sdk.normalize(event, {
+        botIdentity: { openId: "ou_bot", name: "Alex" },
+        stripBotMentions: true,
+      });
+      await lark.emit("message", { ...normalized, raw: event });
+    };
+    await emit(text("om_t1", "这件事找 @_user_1 跟进", [{ key: "@_user_1", id: "ou_bot", name: "Alex" }]));
+    await emit(text("om_t2", "@_all 周六集合", [{ key: "@_all", name: "所有人" }]));
+    await emit(text("om_t3", "@_user_1", [{ key: "@_user_1", id: "ou_bot", name: "Alex" }]));
+    await until(() => received.length === 3, 2000);
+    expect(received[0]).toMatchObject({ text: "这件事找 @Alex 跟进", mentioned: true, addressedToBot: true });
+    expect(received[1]).toMatchObject({ text: "@所有人 周六集合", mentionAll: true, addressedToBot: false });
+    expect(received[2]?.text).toBe("@Alex");
+    await connection.close();
+  });
+
+  it("shows a bare @_all as @所有人, and never marks a direct message as one", () => {
+    expect(
+      toInbound(message({ content: "@_all 开会", mentionAll: true, mentionedBot: false }), bot, "群"),
+    ).toMatchObject({
+      text: "@所有人 开会",
+      mentionAll: true,
+    });
+    expect(toInbound(message({ chatType: "p2p", mentionAll: true }), bot, undefined)?.mentionAll).toBeUndefined();
   });
 });
