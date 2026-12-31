@@ -1117,7 +1117,6 @@ function visitCardNode(node: unknown, out: string[]): void {
   if (obj.body) visitCardNode(obj.body, out);
 }
 
-/** A file or image a message carries, by its key. */
 /**
  * A post event names each person it @-mentions by the mention's placeholder key
  * (`{ tag: "at", user_id: "@_user_1" }`), not their open_id. The SDK (1.76.0) looks the at
@@ -1162,6 +1161,7 @@ export function postWithOpenIds(raw: lark.RawMessageEvent): lark.RawMessageEvent
   return changed ? { ...raw, message: { ...message, content: JSON.stringify(parsed) } } : undefined;
 }
 
+/** A file or image a message carries, by its key. */
 interface Resource {
   readonly type: string;
   readonly fileKey: string;
