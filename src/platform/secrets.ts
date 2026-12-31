@@ -93,7 +93,7 @@ export function keychainSecrets(run = runWith, service = SERVICE): SecretStore {
 }
 
 /** Runs a program with `stdin` and collects stdout. Never rejects. */
-function runWith(
+export function runWith(
   file: string,
   args: string[],
   stdin: string,
@@ -104,6 +104,10 @@ function runWith(
       resolve({ code: error ? Number((error as { code?: unknown }).code) || 1 : 0, stdout });
     });
     child.on("error", () => resolve({ code: 127, stdout: "" }));
+    // A program that exits before reading all of stdin (or a pipe torn down by sleep) closes the
+    // pipe under us: EPIPE then arrives on stdin, and unhandled it would take the whole process down.
+    // The exit code above already says what happened.
+    child.stdin?.on("error", () => {});
     child.stdin?.end(stdin);
   });
 }

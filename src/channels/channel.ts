@@ -482,6 +482,12 @@ export interface ChannelConnection {
   openDirect?(userId: string): Promise<string>;
   listMembers(chat: ChatRef): Promise<readonly Sender[]>;
   /**
+   * Whether a user ID stored for this bot can stand in a mention (docs/spec.md 4.2). Absent means
+   * every ID can. A platform that once listed members under an ID its mentions do not accept (a
+   * Feishu app ID) says no here, so such contacts neither take a mention nor clash with the real one.
+   */
+  mentionable?(userId: string): boolean;
+  /**
    * Permissions the owner can grant this bot on the platform, read live (docs/spec.md 4.2). Absent
    * where the platform has none to grant. Best effort; never throws, leaves out what it cannot tell.
    */

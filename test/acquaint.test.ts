@@ -66,6 +66,27 @@ describe("getting to know people", { timeout: 60_000 }, () => {
     expect(out.none).toMatch(/^no contact named like "nobody"/);
   });
 
+  it("reads a group's members once when the agent mentions someone it does not know yet (MING-308)", async () => {
+    const out: string[] = [];
+    current = await rig(async (t) => {
+      if (out.length) return;
+      const env = t.options.env as Record<string, string>;
+      const chat = /chat=(c\w+)/.exec(t.input)?.[1] as string;
+      // The member list could not be read when the message came in; it can now.
+      (current as Rig).channel.members = MEMBERS;
+      out.push((await runCli(env, ["message", "send", "--to", chat], "@Ying Shanshan can you help?")).stdout);
+      out.push((await runCli(env, ["message", "send", "--to", chat], "@nobody here?")).stdout);
+      out.push((await runCli(env, ["message", "send", "--to", chat], "@nobody at all?")).stdout);
+    });
+    const { channel } = current;
+    channel.receive({ text: "@alex_bot who can help?" });
+    await until(() => out.length === 3 || undefined, 30_000);
+    expect(channel.sent[0]?.mentions).toEqual([{ id: "u2", name: "Ying Shanshan" }]);
+    // Read once this run: writing a name nobody has does not ask the chat app every time.
+    expect(channel.memberReads).toBe(1);
+    expect(channel.sent[1]?.mentions).toBeUndefined();
+  });
+
   it("shows the agent its note on someone with their first message in a session, once", async () => {
     const inputs: string[] = [];
     current = await rig(async (t) => {

@@ -2,7 +2,7 @@ import { statSync } from "node:fs";
 import { basename } from "node:path";
 import type { ChannelConnection, ChatRef, Degradation, SendResult } from "../channels/channel.ts";
 import { codeRanges, type Mention, mentionSpots } from "../channels/mention.ts";
-import type { Contact, Message, Store } from "../store/store.ts";
+import type { Chat, Contact, Message, Store } from "../store/store.ts";
 import { MingleError, notFound } from "./errors.ts";
 import type { LiveReplies } from "./live.ts";
 
@@ -32,6 +32,13 @@ export interface SendRequest {
 
 export type Sent = (connectionId: string, chats: readonly string[], platformIds: readonly string[]) => void;
 
+/**
+ * Read a group's members into the address book now, before a message whose `@name`s matched
+ * nobody goes out (docs/spec.md 4.2). Resolves to whether there may be new names to match; the
+ * caller decides how often a group is read.
+ */
+export type Roster = (chat: Chat) => Promise<boolean>;
+
 export interface SendReport {
   readonly messages: readonly Message[];
   readonly state: "sent" | "uncertain";
@@ -55,6 +62,7 @@ export class Outbox {
   private readonly queued: (agentId: string, messageId: string) => boolean;
   /** A message went out, under these platform IDs, into a chat known by these platform IDs. */
   private readonly onSent: Sent | undefined;
+  private readonly roster: Roster | undefined;
 
   constructor(
     store: Store,
@@ -63,8 +71,10 @@ export class Outbox {
     replies?: LiveReplies,
     queued: (agentId: string, messageId: string) => boolean = () => false,
     onSent?: Sent,
+    roster?: Roster,
   ) {
     this.onSent = onSent;
+    this.roster = roster;
     this.store = store;
     this.live = live;
     this.retryDelaysMs = retryDelaysMs;
@@ -96,10 +106,13 @@ export class Outbox {
     }
 
     // `@name` in a group is a mention of whoever has that name there (docs/spec.md 4.2).
-    const found =
-      chat.kind !== "dm" && !request.notice && text.includes("@")
-        ? resolveMentions(text, store.mentionCandidates(chat))
-        : { mentions: [], mentioned: [], unmatched: [] };
+    const mentionable = (c: Contact) => live.mentionable?.(c.platformId) ?? true;
+    const resolve = () => resolveMentions(text, store.mentionCandidates(chat).filter(mentionable));
+    const mentioning = chat.kind !== "dm" && !request.notice && text.includes("@");
+    let found = mentioning ? resolve() : { mentions: [], mentioned: [], unmatched: [] };
+    // A name nobody here has yet: the group's members may not be in the address book (the agent
+    // was just added, or speaks first). Read them once and look again.
+    if (found.unmatched.length && this.roster && (await this.roster(chat).catch(() => false))) found = resolve();
     const mentions = found.mentions.length ? { mentions: found.mentions } : {};
     const chunks = split(text, live.capabilities().maxTextLength);
     let ref: ChatRef = { platformId: chat.platformId, kind: chat.kind, ...(chat.name ? { name: chat.name } : {}) };

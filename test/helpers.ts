@@ -67,6 +67,8 @@ export class FakeChannel implements Channel {
   profiles = new Map<string, string>();
   /** How many times a group's member list was read. */
   memberReads = 0;
+  /** User IDs a mention cannot use, as Feishu's app IDs (`ChannelConnection.mentionable`). */
+  unmentionable: ((id: string) => boolean) | undefined;
   /** People the platform will not let the bot write to. */
   unreachable = new Set<string>();
   /** Live replies refuse their final content, as QQ's stream does past its window. */
@@ -208,6 +210,9 @@ export class FakeChannel implements Channel {
         this.memberReads++;
         return this.members;
       },
+      ...(channel.unmentionable
+        ? { mentionable: (id: string) => !(channel.unmentionable as (id: string) => boolean)(id) }
+        : {}),
       close: async () => {
         this.closes++;
       },
@@ -270,6 +275,7 @@ function run(file: string, args: string[], env: Record<string, string>, stdin: s
     const child = execFile(file, args, { env: { ...process.env, ...env }, shell }, (error, stdout, stderr) => {
       resolve({ code: error ? Number((error as { code?: number }).code ?? 1) : 0, stdout, stderr });
     });
+    child.stdin?.on("error", () => {});
     child.stdin?.end(stdin);
   });
 }

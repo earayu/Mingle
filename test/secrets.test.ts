@@ -2,9 +2,27 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { keychainSecrets, linuxSecrets, windowsSecrets } from "../src/platform/secrets.ts";
+import { keychainSecrets, linuxSecrets, runWith, windowsSecrets } from "../src/platform/secrets.ts";
 
 const tempFile = () => join(mkdtempSync(join(tmpdir(), "mingle-secrets-")), "secrets.json");
+
+describe("runWith", () => {
+  // A program that exits without reading stdin closes the pipe: writing a big value then fails
+  // with EPIPE, which must come back as a failed run, never an uncaught error.
+  it.runIf(process.platform !== "win32")("survives a program that exits before reading stdin", async () => {
+    const uncaught: unknown[] = [];
+    const onUncaught = (e: unknown) => uncaught.push(e);
+    process.on("uncaughtException", onUncaught);
+    try {
+      const result = await runWith(process.execPath, ["-e", "process.exit(3)"], "x".repeat(4 * 1024 * 1024));
+      await new Promise((r) => setTimeout(r, 50));
+      expect(result.code).not.toBe(0);
+      expect(uncaught).toEqual([]);
+    } finally {
+      process.off("uncaughtException", onUncaught);
+    }
+  });
+});
 
 describe("windows secrets", () => {
   it("stores DPAPI output, never the plain value, and reads it back", async () => {
