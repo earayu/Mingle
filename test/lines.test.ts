@@ -856,6 +856,8 @@ describe("lines", () => {
     lines.start(task);
     await until(() => delivered.length === 1);
     events?.onCompaction?.("failed", "overflow", "Context overflow recovery failed");
+    // It waits for someone, so it rests rather than going on in a fresh session.
+    mingle.store.updateLine(task.id, { waitingFor: "Sam to answer" });
     events?.onTurnEnded({ kind: "completed" });
     await until(() => mingle.store.taskById(task.id)?.lineState === "idle");
 
@@ -877,6 +879,15 @@ describe("lines", () => {
     await until(() => delivered.length === 3);
     expect(resumes.at(-1)).toBe("s2");
     expect(delivered[2]).toBe("and firefox");
+
+    // Full again with the task open and nothing waiting: a fresh session carries the work on by itself.
+    events?.onCompaction?.("failed", "overflow", "Context overflow recovery failed");
+    events?.onTurnEnded({ kind: "completed" });
+    await until(() => delivered.length === 4);
+    expect(resumes.at(-1)).toBeNull();
+    expect(delivered[3]).toContain("go");
+    expect(delivered[3]).toContain("ran out of context (compaction failed: Context overflow recovery failed)");
+    expect(mingle.store.taskById(task.id)?.lineState).toBe("running");
     await lines.close();
   });
 

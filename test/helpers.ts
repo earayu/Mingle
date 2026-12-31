@@ -409,7 +409,7 @@ export async function rig(
     coalesceMs: options.coalesceMs ?? 150,
     emptyTurnWaitMs: options.emptyTurnWaitMs ?? 0,
     // A real harness needs the time to begin its own turn after background work.
-    ...(options.real ? {} : { lineSettleMs: 300 }),
+    ...(options.real ? {} : { lineSettleMs: 300, lineRetryMs: 0 }),
     ...(options.stallMs !== undefined ? { stallMs: options.stallMs } : {}),
     ...(options.coldStart ? { coldStart: options.coldStart } : {}),
     reminderTickMs: 60_000,

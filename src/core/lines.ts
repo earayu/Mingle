@@ -73,6 +73,10 @@ export interface LineDeps {
    * before it closes the session. Default `SETTLE_MS`.
    */
   readonly settleMs?: number;
+  /** How long before a session that would not open is tried once more. Default `OPEN_RETRY_MS`. */
+  readonly retryMs?: number;
+  /** How long a turn may report nothing before it counts as stuck. Default `LINE_STALL_MS`. */
+  readonly stallMs?: number;
 }
 
 /**
@@ -84,14 +88,61 @@ export interface LineDeps {
 export const SETTLE_MS = 15_000;
 
 /**
- * How many times a line that ends its turn with its task still open, without `task done` or `task
- * wait`, is told to carry on before it rests (docs/spec.md 4.13 "等回复与已暂停"). Models used to the
- * main session's "say On it, then end your turn" do that here too, and nothing would wake the line
- * again. Once per input it was handed; a second time only when the turn after the first nudge did
- * real work (a tool call) and still stopped short. Never more, so a line that will not finish does
- * not spend its owner's quota in a loop: it rests as paused, and the console offers to continue it.
+ * A line that ends its turn with its task still open, without `task done` or `task wait`, is told to
+ * carry on (docs/spec.md 4.13 "等回复与已暂停"). Models used to the main session's "say On it, then end
+ * your turn" do that here too, and nothing would wake the line again; others end a turn after every
+ * stage of a long job. How often depends on what the turn did:
+ *
+ * - A turn that did no real work (no tool call, or only `mingle` commands that talk or look) is told
+ *   once (`LINE_EMPTY_NUDGES`); if the turn after that does no work either, the line rests as paused,
+ *   so it does not spend its owner's quota in a loop. The console offers to continue it.
+ * - A turn that did real work resets that count and is told to carry on again, up to
+ *   `LINE_WORK_NUDGES` times per input it was handed, a bound for a line that runs away.
  */
-export const LINE_NUDGES = 2;
+export const LINE_EMPTY_NUDGES = 1;
+export const LINE_WORK_NUDGES = 20;
+
+/**
+ * How many times one input's work moves to a fresh session when the line's context is full and its
+ * task is still open (docs/spec.md 4.13). More, and it rests: a job that fills a session from its
+ * brief alone would loop.
+ */
+export const LINE_FULL_ROLLOVERS = 2;
+
+/** Wait before a session that would not open (a transient timeout or broken pipe) is tried again. */
+export const OPEN_RETRY_MS = 2000;
+
+/**
+ * A turn under way that reports nothing (no thinking, no tool call, no compaction) for this long,
+ * with no background work, is stuck: the line stops with an error and the main session hears of it.
+ */
+export const LINE_STALL_MS = 25 * 60_000;
+
+/** Errors from opening a session that are worth one more try: a timeout, or a channel that broke. */
+const TRANSIENT = /timed?[ -]?out|ETIMEDOUT|ECONNRESET|EPIPE|ECONNREFUSED|socket hang up|closed unexpectedly/i;
+
+/** Whether an error opening a session is transient. */
+export function transient(message: string): boolean {
+  return TRANSIENT.test(message);
+}
+
+/**
+ * Whether a finished tool call moved the work: anything but a `mingle` command that only talks or
+ * looks (`message send`, `task status`, `whoami`…). `task done` and `task wait` settle the turn on
+ * their own.
+ */
+export function substantive(input: string | undefined, cliPath?: string): boolean {
+  if (!input) return true;
+  const mingle =
+    input.includes("MINGLE_CLI") || (cliPath !== undefined && cliPath.length >= 6 && input.includes(cliPath));
+  if (!mingle) return true;
+  return /\btask\s+(done|wait)\b/.test(input);
+}
+
+/** What a line that moved to a fresh session because the old one was full is told. */
+function rolloverNote(taskId: string, why: string): string {
+  return `[mingle] Your previous session on task ${taskId} ran out of context (${why}) and was closed; this is a fresh one. Check what is already done (your working directory, the thread above, your last progress) and carry on from there until "$MINGLE_CLI" task done ${taskId}.`;
+}
 
 /** What a line that stopped short is told (docs/spec.md 4.13). */
 export function lineNudge(taskId: string): string {
@@ -133,10 +184,18 @@ interface Line {
    * a fresh one that starts from the brief, instead of resuming a context with no room left.
    */
   full?: string | undefined;
-  /** Told to carry on since the last input it was handed (`LINE_NUDGES`). */
+  /** Told to carry on after turns with no real work, since the last such turn with work (`LINE_EMPTY_NUDGES`). */
+  emptyNudges: number;
+  /** Told to carry on since the last input it was handed (`LINE_WORK_NUDGES`). */
   nudges: number;
-  /** The turn under way, or the one that just ended, finished a tool call. */
+  /** Moved to a fresh session because the old one was full, since the last input (`LINE_FULL_ROLLOVERS`). */
+  rollovers: number;
+  /** The turn under way, or the one that just ended, did real work (`substantive`). */
   acted: boolean;
+  /** When the turn under way last reported anything. */
+  lastProgressAt: number;
+  /** Checks that the turn under way is not stuck (`LINE_STALL_MS`). */
+  stall?: ReturnType<typeof setTimeout> | undefined;
 }
 
 /** What a line's turn is doing this moment: thinking, or running a tool (named, not yet finished). */
@@ -192,7 +251,7 @@ export class Lines {
     if (line.active && line.session) {
       if (messageId) line.steered.set(messageId, input);
       // Someone answered or added something: what it waited for may be settled, and it gets nudges again.
-      line.nudges = 0;
+      this.fresh(line);
       if (task.waitingFor) this.deps.store.updateLine(task.id, { waitingFor: null });
       const session = line.session;
       // Refused (the turn just ended, say): it waits for the line's next turn instead.
@@ -310,12 +369,22 @@ export class Lines {
         active: false,
         generation: 0,
         turning: false,
+        emptyNudges: 0,
         nudges: 0,
+        rollovers: 0,
         acted: false,
+        lastProgressAt: 0,
       };
       this.lines.set(task.id, line);
     }
     return line;
+  }
+
+  /** A new input: the line may be told to carry on, and move to a fresh session, again. */
+  private fresh(line: Line): void {
+    line.emptyNudges = 0;
+    line.nudges = 0;
+    line.rollovers = 0;
   }
 
   /** The brief a line starts from: the task, the message it came from, and what is asked. */
@@ -348,7 +417,8 @@ export class Lines {
     }
   }
 
-  private async run(line: Line): Promise<void> {
+  /** `carry`: the same input goes on in a fresh session (a full one closed), so its counts stay. */
+  private async run(line: Line, carry = false): Promise<void> {
     const { store } = this.deps;
     const task = store.taskById(line.taskId);
     const agent = task && store.agent(task.agentId);
@@ -357,7 +427,7 @@ export class Lines {
       return;
     }
     line.active = true;
-    line.nudges = 0;
+    if (!carry) this.fresh(line);
     const gen = ++line.generation;
     store.updateLine(task.id, { lineState: "running", lineError: null, waitingFor: null });
     let session: HarnessSession;
@@ -365,8 +435,19 @@ export class Lines {
       session = await this.open(line, agent, task, gen);
     } catch (error) {
       if (gen !== line.generation) return;
-      this.failed(line, task, (error as Error).message);
-      return;
+      const why = (error as Error).message;
+      if (!transient(why) || this.stopping) return this.failed(line, task, why);
+      // A timeout or a broken channel while opening: once more after a short wait, then give up.
+      this.deps.log?.(`line ${task.id}: could not open a session (${why}); trying again`);
+      await new Promise((r) => setTimeout(r, this.deps.retryMs ?? OPEN_RETRY_MS));
+      if (gen !== line.generation || this.stopping) return;
+      try {
+        session = await this.open(line, agent, task, gen);
+      } catch (again) {
+        if (gen !== line.generation) return;
+        this.failed(line, task, (again as Error).message);
+        return;
+      }
     }
     if (gen !== line.generation) {
       await session.dispose().catch(() => {});
@@ -417,27 +498,35 @@ export class Lines {
       (x, y) => y.length - x.length,
     );
     const subject = (input?: string) => (input ? toolSubject(input, (text) => redact(text, secrets)) : undefined);
+    const progress = () => {
+      line.lastProgressAt = Date.now();
+    };
     const events = {
       onTurnStarted: () => {
         if (gen !== line.generation) return;
         line.turning = true;
         line.acted = false;
+        progress();
         this.unwatch(line);
+        this.guard(line, task);
       },
       onActivity: (kind: "thinking" | "tool", detail?: string, input?: string) => {
         if (gen !== line.generation) return;
+        progress();
         line.live = { kind, ...(kind === "tool" && detail ? { tool: detail } : {}), at: Date.now() };
         this.deps.onActivity?.(task.id, kind, detail, subject(input));
       },
       onToolInput: (tool: string, input: string) => {
         if (gen !== line.generation) return;
+        progress();
         this.deps.onStep?.(task.id, "input", tool, subject(input));
       },
       onAction: (tool: string, input?: string) => {
         if (gen !== line.generation) return;
         this.deps.onStep?.(task.id, "end", tool, subject(input));
         line.live = undefined;
-        line.acted = true;
+        progress();
+        if (substantive(input, mine.MINGLE_CLI)) line.acted = true;
         const action = { at: Date.now(), tool, detail: actionDetail(input, (text) => redact(text, secrets)) };
         if (this.deps.onAction) this.deps.onAction(task.id, action);
         else this.deps.store.addTaskAction(task.id, action);
@@ -446,6 +535,7 @@ export class Lines {
         if (gen !== line.generation) return;
         line.turning = false;
         line.live = undefined;
+        this.unguard(line);
         if (outcome.kind === "failed" && outcome.failure === "input_too_large") {
           line.noRoom ??= `input too large${outcome.reason ? `: ${outcome.reason}` : ""}`;
         }
@@ -459,6 +549,7 @@ export class Lines {
       },
       onCompaction: (outcome: "completed" | "aborted" | "failed", trigger?: string, reason?: string) => {
         if (gen !== line.generation) return;
+        progress();
         if (outcome === "failed") {
           line.noRoom = `compaction failed${reason ? `: ${reason}` : ""}`;
           this.deps.log?.(`line ${task.id}: compaction failed (${trigger ?? "auto"}${reason ? `: ${reason}` : ""})`);
@@ -502,15 +593,39 @@ export class Lines {
       this.schedule(line.agentId);
       return;
     }
-    if (outcome.kind === "failed") {
-      this.failed(line, task, outcome.reason ?? outcome.failure ?? "the turn failed");
-      return;
-    }
     // What came in during the turn and is still unanswered: it may never have been seen.
     for (const [id, input] of line.steered) {
       if (store.message(id)?.state === "delivered") line.pending.push(input);
     }
     line.steered.clear();
+    const open = task.status === "in_progress" && !task.waitingFor;
+    // Too full to go on with work still open: a fresh session carries it on from the brief.
+    const tooLarge = outcome.kind === "failed" && outcome.failure === "input_too_large";
+    if (
+      line.full &&
+      line.session &&
+      open &&
+      !line.pending.length &&
+      (tooLarge || (outcome.kind === "completed" && !outcome.empty)) &&
+      (line.session.background?.() ?? 0) === 0
+    ) {
+      if (line.rollovers < LINE_FULL_ROLLOVERS) {
+        line.rollovers += 1;
+        this.deps.log?.(
+          `line ${task.id}: session full (${line.full}) with the task open; carrying on in a fresh one (${line.rollovers})`,
+        );
+        line.pending.push(rolloverNote(task.id, line.full));
+        await this.letGo(line, false);
+        void this.run(line, true);
+        return;
+      }
+      this.deps.log?.(`line ${task.id}: session full again after ${line.rollovers} fresh sessions; resting`);
+      if (!tooLarge) return this.rest(line);
+    }
+    if (outcome.kind === "failed") {
+      this.failed(line, task, outcome.reason ?? outcome.failure ?? "the turn failed");
+      return;
+    }
     // Too full to take the next input: a fresh session takes it, from the brief.
     if (line.pending.length && line.session && line.full) {
       await this.letGo(line, false);
@@ -521,7 +636,7 @@ export class Lines {
       const input = line.pending.join("\n\n");
       line.pending = [];
       line.pendingIds.clear();
-      line.nudges = 0;
+      this.fresh(line);
       if (task.waitingFor) store.updateLine(task.id, { waitingFor: null });
       const gen = line.generation;
       const result = await line.session.deliver(input, randomUUID()).catch((error: Error) => ({
@@ -541,17 +656,10 @@ export class Lines {
       return;
     }
     // Stopped short: its task is open, it did not say what it waits for, and nothing will wake it.
-    if (
-      outcome.kind === "completed" &&
-      !outcome.empty &&
-      task.status === "in_progress" &&
-      !task.waitingFor &&
-      line.session &&
-      !line.full &&
-      (line.nudges === 0 || (line.nudges < LINE_NUDGES && line.acted))
-    ) {
-      line.nudges += 1;
-      this.deps.log?.(`line ${task.id}: turn ended with the task open and no task wait; nudging (${line.nudges})`);
+    if (outcome.kind === "completed" && !outcome.empty && open && line.session && !line.full && this.nudge(line)) {
+      this.deps.log?.(
+        `line ${task.id}: turn ended with the task open and no task wait; nudging (${line.nudges}${line.acted ? "" : ", no work"})`,
+      );
       const gen = line.generation;
       const result = await line.session.deliver(lineNudge(task.id), randomUUID()).catch((error: Error) => ({
         outcome: "rejected" as const,
@@ -562,6 +670,49 @@ export class Lines {
       this.deps.log?.(`line ${task.id}: nudge refused (${result.reason ?? "no reason"}); resting`);
     }
     await this.rest(line);
+  }
+
+  /** Whether a line that stopped short is told to carry on (`LINE_EMPTY_NUDGES`, `LINE_WORK_NUDGES`); counts it. */
+  private nudge(line: Line): boolean {
+    if (line.nudges >= LINE_WORK_NUDGES) return false;
+    if (line.acted) line.emptyNudges = 0;
+    else if (line.emptyNudges >= LINE_EMPTY_NUDGES) return false;
+    else line.emptyNudges += 1;
+    line.nudges += 1;
+    return true;
+  }
+
+  /**
+   * While a turn is under way: one that reports nothing for the stall limit, with no background work,
+   * is stuck. It is stopped with an error, which the main session hears about.
+   */
+  private guard(line: Line, task: Task): void {
+    this.unguard(line);
+    const limit = this.deps.stallMs ?? LINE_STALL_MS;
+    const gen = line.generation;
+    const check = (wait: number) => {
+      line.stall = setTimeout(() => {
+        if (gen !== line.generation || !line.turning || !line.session) return;
+        const quiet = Date.now() - line.lastProgressAt;
+        if (quiet < limit) return check(limit - quiet);
+        // Waiting on its own background work is not being stuck.
+        if ((line.session.background?.() ?? 0) > 0) return check(limit);
+        const minutes = Math.round(quiet / 60_000);
+        this.failed(
+          line,
+          task,
+          `no progress for ${minutes} minute${minutes === 1 ? "" : "s"}; the turn looked stuck and was stopped`,
+          true,
+        );
+      }, wait);
+      line.stall.unref?.();
+    };
+    check(limit);
+  }
+
+  private unguard(line: Line): void {
+    clearTimeout(line.stall);
+    line.stall = undefined;
   }
 
   /** Nothing more to do for now: the session closes until the next follow-up. */
@@ -604,7 +755,7 @@ export class Lines {
     line.watch = undefined;
   }
 
-  private failed(line: Line, task: Task, why: string): void {
+  private failed(line: Line, task: Task, why: string, abort = false): void {
     this.deps.log?.(`line ${task.id}: ${why}`);
     this.deps.store.updateLine(task.id, { lineState: "error", lineError: why.slice(0, 300) });
     this.deps.onSettled?.(task.id, "failed");
@@ -612,7 +763,7 @@ export class Lines {
       task.agentId,
       `[mingle] The work on task ${task.id} ("${task.title}") stopped with an error: ${why.slice(0, 300)}. Tell the person who asked, or start it again with task run.`,
     );
-    void this.letGo(line, false).then(() => this.schedule(task.agentId));
+    void this.letGo(line, abort).then(() => this.schedule(task.agentId));
   }
 
   private async letGo(line: Line, abort: boolean): Promise<number> {
@@ -622,6 +773,7 @@ export class Lines {
     line.live = undefined;
     line.steered.clear();
     this.unwatch(line);
+    this.unguard(line);
     const session = line.session;
     line.session = undefined;
     if (!session) return gen;
