@@ -92,17 +92,78 @@ export function checkUntil(value: unknown, now: number): number | null {
   return now + runFor;
 }
 
+/** How many of standard error's last lines a failed run's reason carries, and how long it may get. */
+export const STDERR_LINES = 5;
+export const STDERR_MAX = 400;
+const MASK = "••••";
+
+/** Shapes of credentials worth masking wherever they turn up in a tool's complaint. */
+const SECRET_PATTERNS: readonly [RegExp, string][] = [
+  // user:password@ in any URL, a proxy's above all.
+  [/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, `$1${MASK}@`],
+  // Authorization: Bearer <token>, Basic <base64>, token <token>.
+  [/\b(bearer|basic|token)(\s+)[A-Za-z0-9._~+/=-]{6,}/gi, `$1$2${MASK}`],
+  // name=value / name: value where the name says what it is.
+  [
+    /\b([\w.-]*(?:token|secret|passwd|password|pwd|api[_-]?key|access[_-]?key|private[_-]?key|auth|authorization|credential|cookie|session|key))(["']?\s*[:=]\s*["']?)(?!(?:bearer|basic|token)\s|••••)([^\s"'&,;]+)/gi,
+    `$1$2${MASK}`,
+  ],
+  // Well-known token formats that need no name next to them.
+  [
+    /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/g,
+    MASK,
+  ],
+];
+
 /**
- * What a run says: the output to compare, or why it failed. Failures are only ever known strings —
- * a timeout, too much output, a cancellation, a spawn failure or the exit code — never the
- * command's standard error or an exception's message, which can carry whatever the tool printed.
+ * Masks what could be a credential: each known secret value (the configured proxy's URL and
+ * password), then the usual shapes — URL user info, `Bearer …`, `token=…`, `password: …`, known
+ * token formats.
  */
-export function outcome(result: CommandResult, match?: string | null): CheckOutcome {
+export function redact(text: string, secrets: readonly string[] = []): string {
+  let out = text;
+  // Longest first, so a password inside a URL does not leave the rest of the URL behind.
+  for (const secret of [...new Set(secrets)].filter((v) => v.length >= 4).sort((a, b) => b.length - a.length)) {
+    out = out.split(secret).join(MASK);
+  }
+  for (const [pattern, replacement] of SECRET_PATTERNS) out = out.replace(pattern, replacement);
+  return out;
+}
+
+/**
+ * The last few lines a failed command printed to standard error, on one line, redacted, at most
+ * `STDERR_MAX` characters (the end kept: that is where tools say what went wrong). Empty when there
+ * is nothing to show.
+ */
+export function stderrTail(stderr: string | undefined, secrets: readonly string[] = []): string {
+  if (!stderr) return "";
+  const lines = stderr
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: terminal colour codes are stripped on purpose
+    .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "")
+    .split(/\r?\n|\r/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(-STDERR_LINES);
+  // Redacted before cutting, so a secret is never left half-shown at the cut.
+  const text = redact(lines.join(" | "), secrets);
+  return text.length > STDERR_MAX ? `…${text.slice(text.length - STDERR_MAX + 1)}` : text;
+}
+
+/**
+ * What a run says: the output to compare, or why it failed. Failures are known strings — a timeout,
+ * too much output, a cancellation, a spawn failure or the exit code — never an exception's message.
+ * A non-zero exit adds the end of the command's standard error, redacted (`secrets` are the values
+ * Mingle knows to be sensitive, like its proxy's password); a run that exits 0 keeps none of it.
+ */
+export function outcome(result: CommandResult, match?: string | null, secrets: readonly string[] = []): CheckOutcome {
   if (result.killed === "timeout") return { ok: false, error: `timed out after ${CHECK_TIMEOUT_MS / 1000}s` };
   if (result.killed === "output_too_large") return { ok: false, error: "printed more than 1 MiB" };
   if (result.killed === "cancelled") return { ok: false, error: "was cancelled" };
   if (result.killed) return { ok: false, error: "could not run" };
-  if (result.code !== 0) return { ok: false, error: `exited with ${result.code}` };
+  if (result.code !== 0) {
+    const tail = stderrTail(result.stderr, secrets);
+    return { ok: false, error: tail ? `exited with ${result.code}: ${tail}` : `exited with ${result.code}` };
+  }
   const output = result.stdout.trim();
   return {
     ok: true,
@@ -135,6 +196,6 @@ export function failingText(failures: number, error: string, id: string): string
   return [
     `The check has failed ${failures} times in a row; it keeps running, and you won't hear about it again until it works once.`,
     `Last error: ${error}`,
-    `To fix the command, cancel ${id} and set it again; if it is no longer needed, cancel it.`,
+    `To fix the command, run "reminder edit ${id} --check '<command>'"; if it is no longer needed, cancel it.`,
   ].join("\n");
 }

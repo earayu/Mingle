@@ -90,6 +90,12 @@ describe("checkErrorText and checkFailureSummary", () => {
     expect(checkErrorText(zh, "could not run")).toBe("无法运行命令");
     expect(checkErrorText(zh, "exited with 6")).toBe("退出码 6");
     expect(checkErrorText(en, "exited with 6")).toBe("exited with 6");
+    expect(checkErrorText(zh, "exited with 1: gh: not logged in | run gh auth login")).toBe(
+      "退出码 1：gh: not logged in | run gh auth login",
+    );
+    expect(checkErrorText(en, "exited with 7: curl: (7) Failed to connect")).toBe(
+      "exited with 7: curl: (7) Failed to connect",
+    );
     expect(checkErrorText(zh, "custom error detail")).toBe("custom error detail");
     expect(checkErrorText(zh, null)).toBeNull();
     expect(checkErrorText(zh, "   ")).toBeNull();

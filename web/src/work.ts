@@ -64,7 +64,8 @@ export function reminderStatus(reminder: Pick<Reminder, "lastFiredAt" | "check">
 
 /**
  * Known fixed failure reasons from src/core/check.ts (`outcome`), translated into the UI language;
- * anything unrecognized (e.g. from an older host) shows verbatim.
+ * a non-zero exit keeps the command's own (already redacted) last lines of standard error as written.
+ * Anything unrecognized (e.g. from an older host) shows verbatim.
  */
 export function checkErrorText(t: Translate, error: string | null | undefined): string | null {
   const text = error?.trim();
@@ -74,8 +75,13 @@ export function checkErrorText(t: Translate, error: string | null | undefined): 
   if (text === "printed more than 1 MiB") return t("agent.reminderCheckErrTooLarge");
   if (text === "was cancelled") return t("agent.reminderCheckErrCancelled");
   if (text === "could not run") return t("agent.reminderCheckErrSpawn");
-  const exit = /^exited with (-?\d+)$/.exec(text);
-  if (exit?.[1]) return t("agent.reminderCheckErrExit", { code: exit[1] });
+  const exit = /^exited with (-?\d+)(?:: ([\s\S]+))?$/.exec(text);
+  if (exit?.[1]) {
+    const detail = exit[2]?.trim();
+    return detail
+      ? t("agent.reminderCheckErrExitDetail", { code: exit[1], detail })
+      : t("agent.reminderCheckErrExit", { code: exit[1] });
+  }
   return text;
 }
 

@@ -990,7 +990,7 @@ console.log("ci: " + s);`,
       /^set r\w+, next check at .+, checking until .+; it fires when the output changes from:\nci: pending\n$/,
     );
     expect(outputs.broken).toMatch(
-      /^error: check_failed\nnext: the check exited with 1\. Fix the command and set the reminder again; it must exit 0\n$/s,
+      /^error: check_failed\nnext: the check exited with 1: .*\. Fix the command and set the reminder again; it must exit 0\n$/s,
     );
     expect(outputs.every).toMatch(
       /^set r\w+, next check at .+; it fires when the output changes from:\nci: pending\n$/,
@@ -1065,14 +1065,17 @@ console.log("ci: " + s);`,
     await until(() => heard().includes("check=failing"));
     const told = woken.at(-1) as string;
     expect(told).toMatch(/check=failing\]\nSay what changed\nThe check has failed 3 times in a row/);
-    // Standard error is dropped: the reason is the exit code alone, and the message is quoted.
-    expect(told).toContain("Last error: exited with 1\n");
+    // The reason carries the end of standard error, and the fix is an edit in place.
+    expect(told).toContain("Last error: exited with 1: gh: not logged in\n");
+    expect(told).toContain(
+      `run "reminder edit ${every?.id} --check '<command>'"; if it is no longer needed, cancel it.`,
+    );
     expect(told).toContain("> [msg=");
     expect(heard().split("check=failing")).toHaveLength(2);
     const turns = woken.length;
     expect(mingle.store.reminder(agentId, every?.id as string)?.check).toMatchObject({
       failures: 4,
-      error: "exited with 1",
+      error: "exited with 1: gh: not logged in",
     });
 
     // Working again clears the count; cancelling drops a check still in flight.

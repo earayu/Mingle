@@ -897,6 +897,7 @@ const en = {
   "agent.reminderCheckErrCancelled": "cancelled",
   "agent.reminderCheckErrSpawn": "could not run",
   "agent.reminderCheckErrExit": "exited with {code}",
+  "agent.reminderCheckErrExitDetail": "exited with {code}: {detail}",
   "agent.brainSaved": "Saved. It applies from the next message.",
   "agent.deleteTitle": "Delete {name}?",
   "agent.deleteBody":
@@ -1930,6 +1931,7 @@ const zh: Record<MessageKey, string> = {
   "agent.reminderCheckErrCancelled": "已取消",
   "agent.reminderCheckErrSpawn": "无法运行命令",
   "agent.reminderCheckErrExit": "退出码 {code}",
+  "agent.reminderCheckErrExitDetail": "退出码 {code}：{detail}",
   "agent.brainSaved": "已保存，从下一条消息起生效。",
   "agent.deleteTitle": "删除 {name}？",
   "agent.deleteBody": "它的机器人会断开，凭据和环境变量会删除。它的文件夹（记忆和笔记）会保留。",

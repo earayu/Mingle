@@ -255,7 +255,7 @@ To wait for something outside the chats, give a recurring reminder a `--check` c
 - To wake only for the state you are waiting for, add `--match '<regex>'` (for example `--match 'finished|failed'`): other changes only move the baseline, and setting it tells you if the output already matches.
 - `--once` ends it after the first change; otherwise each change can wake you. Checks run at most once a minute. When it fires, `check=changed` includes the current output. Mingle saves the comparison hash, not the output.
 - A check ends after 7 days, or after `--for` (up to `90d`), even if its next poll is later; `check=expired` tells you it stopped. For ongoing monitoring until cancelled, pass `--for forever`.
-- A failed command is refused at setup. Later, Mingle retries failures quietly, and `check=failing` tells you once after three in a row. To change a command, `reminder edit r2 --check "<command>"`: it runs once and shows the new baseline.
+- A failed command is refused at setup. Later, Mingle retries failures quietly, and `check=failing` tells you once after three in a row. A non-zero exit comes with the last lines of its error output, credentials masked. The command runs with the network proxy Mingle uses. To change a command, `reminder edit r2 --check "<command>"`: it runs once and shows the new baseline.
 
 ## Settings and managing Mingle
 

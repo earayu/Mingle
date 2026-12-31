@@ -12,12 +12,17 @@ import {
   changedText,
   checkCommand,
   checkUntil,
+  failingText,
   outcome,
+  redact,
+  STDERR_MAX,
+  stderrTail,
 } from "../src/core/check.ts";
 import { excerpt, formatMessage, formatReminder } from "../src/core/format.ts";
 import { split } from "../src/core/outbox.ts";
 import { nextFire, parseDuration } from "../src/core/schedule.ts";
-import { checkEnvironment, runCommand } from "../src/platform/command.ts";
+import { checkEnvironment, runCommand, STDERR_TAIL_BYTES } from "../src/platform/command.ts";
+import { checkProxyEnv, proxySecrets } from "../src/platform/proxy.ts";
 import { applyShellEnvironment } from "../src/platform/shell-env.ts";
 import { Store } from "../src/store/store.ts";
 import { type LocalePreference, localePreference, resolveLocale } from "../web/src/locale.ts";
@@ -284,6 +289,85 @@ describe("reminder checks", () => {
     }
   });
 
+  it("adds the redacted end of standard error to a non-zero exit, nothing to a success", () => {
+    expect(outcome({ code: 2, stdout: "" })).toEqual({ ok: false, error: "exited with 2" });
+    expect(outcome({ code: 2, stdout: "", stderr: "  \n" })).toEqual({ ok: false, error: "exited with 2" });
+    const many = ["one", "two", "three", "four", "five", "six", "seven"].join("\n");
+    expect(outcome({ code: 1, stdout: "", stderr: `${many}\n` })).toEqual({
+      ok: false,
+      error: "exited with 1: three | four | five | six | seven",
+    });
+    const proxy = "http://alice:p%40ss-w0rd@proxy.local:8080";
+    const failed = outcome(
+      {
+        code: 7,
+        stdout: "",
+        stderr: `curl: (7) Failed to connect to ${proxy}\nproxy said: bad password p@ss-w0rd\n`,
+      },
+      null,
+      proxySecrets(proxy),
+    );
+    expect(failed.ok).toBe(false);
+    const error = failed.ok ? "" : failed.error;
+    expect(error).toMatch(/^exited with 7: curl: \(7\) Failed to connect to ••••/);
+    expect(error).not.toContain("p%40ss-w0rd");
+    expect(error).not.toContain("p@ss-w0rd");
+    expect(error).not.toContain("alice");
+    // A run that exits 0 never says anything of standard error.
+    const ok = outcome({ code: 0, stdout: "fine", stderr: "secret" } as never);
+    expect(JSON.stringify(ok)).not.toContain("secret");
+  });
+
+  it("masks credentials in a failed check's standard error", () => {
+    expect(redact("Authorization: Bearer abc.def-123456")).toBe("Authorization: Bearer ••••");
+    expect(redact("curl -H 'X: Bearer abcdef123456'")).toBe("curl -H 'X: Bearer ••••'");
+    expect(redact('token=ghp_x password: hunter22 api_key="k-1"')).toBe('token=•••• password: •••• api_key="••••"');
+    expect(redact("GITHUB_TOKEN=abc SECRET_KEY: xyz")).toBe("GITHUB_TOKEN=•••• SECRET_KEY: ••••");
+    expect(redact("fetch https://bob:pw@example.com/x failed")).toBe("fetch https://••••@example.com/x failed");
+    expect(redact("bad credentials ghp_abcdefghijklmnopqrstuvwxyz0123")).toBe("bad credentials ••••");
+    expect(redact("leaked s3cr3t-value here", ["s3cr3t-value"])).toBe("leaked •••• here");
+    expect(redact("nothing to hide: exit 1")).toBe("nothing to hide: exit 1");
+  });
+
+  it("keeps the last lines of standard error, cut from the front, colour codes gone", () => {
+    expect(stderrTail(undefined)).toBe("");
+    expect(stderrTail("\u001b[31merror\u001b[0m: boom\r\n")).toBe("error: boom");
+    const long = stderrTail(`${"a".repeat(1000)} the real reason`);
+    expect(long).toHaveLength(STDERR_MAX);
+    expect(long.startsWith("…")).toBe(true);
+    expect(long.endsWith("the real reason")).toBe(true);
+    // Masked before it is cut: no half a secret at the cut.
+    const secret = "Z".repeat(STDERR_MAX);
+    expect(stderrTail(`token=${secret}`, [secret])).toBe("token=••••");
+  });
+
+  it("tells how to fix a failing check in place", () => {
+    expect(failingText(3, "exited with 1: nope", "r1")).toContain(
+      `To fix the command, run "reminder edit r1 --check '<command>'"; if it is no longer needed, cancel it.`,
+    );
+  });
+
+  it("gives a check the proxy Mingle goes out through, and knows its secrets", () => {
+    const resolved = {
+      url: "http://u:pw%2Fx@proxy:3128",
+      displayUrl: "http://u:••••••@proxy:3128",
+      bypass: ["corp.local"],
+      source: "manual" as const,
+    };
+    const env = checkProxyEnv(resolved, "manual");
+    expect(env.HTTPS_PROXY).toBe(resolved.url);
+    expect(env.https_proxy).toBe(resolved.url);
+    expect(env.ALL_PROXY).toBe(resolved.url);
+    expect(env.NO_PROXY).toContain("corp.local");
+    expect(env.no_proxy).toContain("127.0.0.1");
+    expect(checkProxyEnv(resolved, "off")).toEqual({});
+    expect(checkProxyEnv(null, "system")).toEqual({});
+    expect(checkProxyEnv({ ...resolved, source: "os" }, "system").HTTP_PROXY).toBe(resolved.url);
+    expect(proxySecrets(resolved.url)).toEqual(expect.arrayContaining([resolved.url, "pw%2Fx", "u:pw%2Fx", "pw/x"]));
+    expect(proxySecrets("http://tok3n@proxy:1")).toContain("tok3n");
+    expect(proxySecrets(null)).toEqual([]);
+  });
+
   it("gives a check only the allowlisted variables, Windows names case-insensitively", () => {
     const env = checkEnvironment(
       {
@@ -346,14 +430,20 @@ describe("reminder checks", () => {
     expect(loud.killed).toBe("output_too_large");
   });
 
-  it("keeps nothing of standard error and reports a spawn failure generically", async () => {
-    const complaining = await runCommand("node -e \"console.error('leak: hunter2'); process.exit(3)\"", {
-      cwd: process.cwd(),
-      env: process.env,
-      timeoutMs: 10_000,
-      maxOutputBytes: 1024,
-    });
-    expect(complaining).toEqual({ code: 3, stdout: "" });
+  it("keeps the end of standard error only for a non-zero exit, and reports a spawn failure generically", async () => {
+    const opts = { cwd: process.cwd(), env: process.env, timeoutMs: 10_000, maxOutputBytes: 1024 };
+    const complaining = await runCommand("node -e \"console.error('fatal: no access'); process.exit(3)\"", opts);
+    expect(complaining).toEqual({ code: 3, stdout: "", stderr: "fatal: no access\n" });
+    // Exit 0: nothing of standard error comes back, whatever it said.
+    const fine = await runCommand("node -e \"console.error('warn: hunter2'); process.stdout.write('ok')\"", opts);
+    expect(fine).toEqual({ code: 0, stdout: "ok" });
+    // Only a bounded tail is ever held.
+    const flood = await runCommand(
+      `node -e "process.stderr.write('x'.repeat(${STDERR_TAIL_BYTES * 4}) + 'END'); process.exit(1)"`,
+      opts,
+    );
+    expect(flood.stderr?.length).toBe(STDERR_TAIL_BYTES);
+    expect(flood.stderr?.endsWith("END")).toBe(true);
     const dir = mkdtempSync(join(tmpdir(), "mingle-cmd-"));
     try {
       const gone = join(dir, "gone");
