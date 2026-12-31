@@ -107,3 +107,33 @@ export function mentionsOwnName(
   ];
   return mentionSpots(text, candidates).some((spot) => spot.mention.id === "\0self");
 }
+
+/** Group-wide mentions that name no one person: `@all`, `@所有人` and the like. Lowercase. */
+export const EVERYONE: ReadonlySet<string> = new Set(["all", "everyone", "here", "channel", "所有人", "全体成员"]);
+
+/**
+ * Whether the text calls on everyone in the group with a plain `@所有人`, `@全体成员`, `@all`,
+ * `@everyone`, `@here` or `@channel`, as the chat app writes a group-wide mention out, or as a
+ * person typed it (docs/spec.md 4.2). Whole words only (`@allen` is not `@all`); code and e-mail
+ * addresses never count.
+ */
+export function mentionsEveryone(text: string): boolean {
+  if (!text.includes("@")) return false;
+  const candidates = [...EVERYONE].map((name) => ({ id: "\0all", name }));
+  return mentionSpots(text, candidates).length > 0;
+}
+
+/**
+ * The text with any `@name` of `own` at its start taken off, for reading a command written to
+ * the agent in a group (`@Alex /stop`). The text the agent sees keeps the mention as written.
+ */
+export function withoutLeadingMentions(text: string, own: readonly (string | null | undefined)[]): string {
+  const names = [...new Set(own.map((n) => n?.trim().replace(/^@/, "")).filter((n): n is string => Boolean(n)))];
+  const candidates = names.map((name) => ({ id: "\0self", name }));
+  let rest = text.trim();
+  for (;;) {
+    const spot = mentionSpots(rest, candidates)[0];
+    if (spot?.start !== 0) return rest;
+    rest = rest.slice(spot.end).trim();
+  }
+}

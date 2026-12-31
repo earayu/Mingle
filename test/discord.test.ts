@@ -88,7 +88,7 @@ describe("discord messages", () => {
       group,
     );
     expect(mention).toMatchObject({
-      text: "ask @Li Si about it",
+      text: "@alex ask @Li Si about it",
       sender: { id: "U1", name: "San" },
       addressedToBot: true,
       mentioned: true,
@@ -466,5 +466,23 @@ describe("discord connection", () => {
       code: "chat_gone",
     });
     await connection.close();
+  });
+});
+
+describe("discord mentions as written (MING-310)", () => {
+  const group = { platformId: "C1", kind: "group" as const };
+  it("keeps the bot's own mention as its name, and reports @everyone", () => {
+    const inbound = toInbound(
+      {
+        ...base,
+        content: "@everyone ask <@B1> about it",
+        mentions: [{ id: "B1", username: "alex", member: { nick: "Alex" } }],
+        mention_everyone: true,
+      },
+      "B1",
+      group,
+    );
+    expect(inbound).toMatchObject({ text: "@everyone ask @Alex about it", mentioned: true, mentionAll: true });
+    expect(toInbound({ ...base, content: "hi" }, "B1", group)?.mentionAll).toBeUndefined();
   });
 });

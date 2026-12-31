@@ -102,6 +102,8 @@ const CAPABILITIES: Capabilities = {
   // "Reply in thread" (im.v1.message.reply, reply_in_thread) opens a thread under a group message.
   threads: true,
   maxTextLength: 8000,
+  // im.v1.file.create takes files up to 30 MB (images, im.v1.image.create, up to 10 MB).
+  maxFileBytes: 30 * 1024 * 1024,
 };
 
 /**
@@ -465,16 +467,19 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
         let resolved = message;
         let forwardedFiles: InboundAttachment[] = [];
         // A post names whom it mentions by placeholder key, which the SDK reads as a name: read it
-        // again with each key put back to the person's open_id (`postWithOpenIds`).
+        // again with each key put back to the person's open_id (`postWithOpenIds`). The SDK's live
+        // event cuts this bot's own mention out of the text: read that again too, so `@Alex` stays
+        // where the person wrote it.
         const keyed = raw ? postWithOpenIds(raw) : undefined;
-        if (keyed) {
-          const again = await lark
-            .normalize(keyed, {
+        const again = keyed ?? (raw?.message && message.mentionedBot ? raw : undefined);
+        if (again) {
+          const read = await lark
+            .normalize(again, {
               botIdentity: instance.botIdentity ?? { openId: bot.id, name: bot.name },
-              stripBotMentions: true,
+              stripBotMentions: false,
             })
             .catch(() => undefined);
-          if (again) resolved = { ...resolved, content: again.content };
+          if (read) resolved = { ...resolved, content: read.content };
         }
         if (isUnparsedInteractive(resolved, raw) && !extractInteractiveText(raw?.message?.content ?? "")) {
           const fetched = await instance.rawClient.im.v1.message
@@ -493,7 +498,7 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
             const again = await lark
               .normalize(raw, {
                 botIdentity: instance.botIdentity ?? { openId: bot.id, name: bot.name },
-                stripBotMentions: true,
+                stripBotMentions: false,
                 fetchSubMessages: async () => readableForwarded(items) as lark.ApiMessageItem[],
               })
               .catch(() => undefined);
@@ -518,7 +523,7 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
         const raw = rawEvent(item, chatId, chatType);
         if (!raw) return undefined;
         const botIdentity = instance.botIdentity ?? { openId: bot.id, name: bot.name };
-        const normalized = await lark.normalize(raw, { botIdentity, stripBotMentions: true });
+        const normalized = await lark.normalize(raw, { botIdentity, stripBotMentions: false });
         const app = item.sender?.sender_type === "app";
         if (app && chatType === "group") sawBot(chatId);
         const senderName = app ? undefined : await userName(normalized.senderId);
@@ -794,10 +799,16 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
             for (const file of message.files ?? []) {
               const source = await readFile(file.path);
               const name = file.name ?? basename(file.path);
-              const input = IMAGE_EXTENSIONS.has(extname(name).toLowerCase())
-                ? { image: { source } }
-                : { file: { source, fileName: name } };
-              last = (await channel.send(chatId, input, opts)).messageId;
+              const ext = extname(name).toLowerCase();
+              last = (
+                ext === ".mp4"
+                  ? await sendVideo(channel, chatId, source, name, opts)
+                  : await channel.send(
+                      chatId,
+                      IMAGE_EXTENSIONS.has(ext) ? { image: { source } } : { file: { source, fileName: name } },
+                      opts,
+                    )
+              ).messageId;
               remember(last);
               all.push(last);
             }
@@ -1364,10 +1375,14 @@ export function toInbound(
     if (missing.length) text = [text === "[rich text message]" ? "" : text, ...missing].filter(Boolean).join("\n");
     text = stripParagraphs(text);
   }
-  // The SDK strips mentions of this bot; also drop a leftover "@Name" a client typed as text next to
-  // the real one. Without a real mention the typed name stays: it is how the core tells someone
-  // wrote to this bot by name (docs/spec.md 4.2).
-  if (bot.name && message.mentionedBot) text = text.replaceAll(`@${bot.name} `, "").replaceAll(`@${bot.name}`, "");
+  // The text keeps `@Alex` where the person wrote it, this bot's own mention included: cut out, "find
+  // @Alex for this" would read "find for this". A client that sends the real mention with the name
+  // typed next to it again shows it once. `@_all` the SDK left unread is "@所有人", as Feishu shows it.
+  if (bot.name && message.mentionedBot) {
+    const name = bot.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    text = text.replace(new RegExp(`@${name}(?:\\s*@${name})+`, "g"), `@${bot.name}`);
+  }
+  text = text.replaceAll("@_all", "@所有人");
   text = text.replace(/[ \t]{2,}/g, " ").trim();
 
   const attachments: InboundAttachment[] = [
@@ -1410,6 +1425,7 @@ export function toInbound(
     addressedToBot: dm || message.mentionedBot,
     mentioned: message.mentionedBot,
     ...(others.length ? { mentions: others } : {}),
+    ...(!dm && message.mentionAll ? { mentionAll: true } : {}),
     sentAt: message.createTime,
   };
 }
@@ -1603,24 +1619,80 @@ function feishuCode(error: unknown): number | undefined {
   return typeof code === "number" ? code : undefined;
 }
 
-function sendFailure(error: unknown): SendResult {
+/**
+ * An `.mp4` as Feishu's own video message, which plays in the chat. Where Feishu will not take it
+ * as one (it cannot read the video's length, or refuses the media message), it goes as a plain
+ * file. A send that may have gone through is never sent again.
+ */
+async function sendVideo(
+  channel: Pick<LarkChannelLike, "send">,
+  chatId: string,
+  source: Buffer,
+  name: string,
+  opts: Parameters<LarkChannelLike["send"]>[2],
+): Promise<{ messageId: string }> {
+  try {
+    return await channel.send(chatId, { video: { source } }, opts);
+  } catch (error) {
+    const code = (error as { code?: string })?.code;
+    if (code !== "upload_failed" && code !== "format_error") throw error;
+    return channel.send(chatId, { file: { source, fileName: name } }, opts);
+  }
+}
+
+/** Feishu error codes that mean the bot may not reach this person or chat at all. */
+const OUT_OF_RANGE = new Set([
+  // "Bot has NO availability to this user": outside the app's availability range.
+  230013,
+]);
+const NOT_IN_CHAT = new Set([
+  // "The bot can not be outside the group": removed from the group, or never in it.
+  230002,
+]);
+
+/** The Feishu code and message behind a failed send, as `230013 Bot has NO availability to this user.` */
+export function feishuDetail(error: unknown): { code?: number; detail?: string } {
+  const cause = (error as { cause?: unknown })?.cause;
+  const code = feishuCode(error) ?? feishuCode(cause);
+  if (code === undefined) return {};
+  const body = (cause ?? error) as { response?: { data?: { msg?: unknown } }; msg?: unknown };
+  const msg = body?.response?.data?.msg ?? body?.msg;
+  return { code, detail: typeof msg === "string" && msg.trim() ? `${code} ${msg.trim()}` : String(code) };
+}
+
+/** Exported for tests. */
+export function sendFailure(error: unknown): SendResult {
+  const { code: platform, detail } = feishuDetail(error);
+  const with_ = detail ? { detail } : {};
+  if (platform !== undefined && OUT_OF_RANGE.has(platform))
+    return {
+      kind: "failed",
+      code: "forbidden",
+      retryable: false,
+      ...with_,
+      next:
+        "this person is likely outside the Feishu app's availability range, so the bot cannot message them directly; " +
+        "@-mention them in a group you share instead, or ask a Feishu admin to add them to the app's availability range in the Feishu developer console",
+    };
+  if (platform !== undefined && NOT_IN_CHAT.has(platform))
+    return { kind: "failed", code: "forbidden", retryable: false, ...with_ };
   const code = (error as { code?: string })?.code;
   switch (code) {
     case "rate_limited":
-      return { kind: "failed", code: "rate_limited", retryable: true };
+      return { kind: "failed", code: "rate_limited", retryable: true, ...with_ };
     case "permission_denied":
-      return { kind: "failed", code: "forbidden", retryable: false };
+      return { kind: "failed", code: "forbidden", retryable: false, ...with_ };
     case "target_revoked":
-      return { kind: "failed", code: "chat_gone", retryable: false };
+      return { kind: "failed", code: "chat_gone", retryable: false, ...with_ };
     case "upload_failed":
-      return { kind: "failed", code: "too_large", retryable: false };
+      return { kind: "failed", code: "too_large", retryable: false, ...with_ };
     case "not_connected":
       return { kind: "failed", code: "network", retryable: true };
     case "send_timeout":
       // The request may have gone through.
       return { kind: "uncertain" };
     default:
-      return { kind: "failed", code: "unknown", retryable: false };
+      return { kind: "failed", code: "unknown", retryable: false, ...with_ };
   }
 }
 

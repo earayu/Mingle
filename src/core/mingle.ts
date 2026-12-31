@@ -15,7 +15,7 @@ import type {
   Platform,
 } from "../channels/channel.ts";
 import { LOCAL_CHAT, LOCAL_OWNER, type LocalChannel, type LocalFile, localChannel } from "../channels/local/local.ts";
-import { mentionsOwnName } from "../channels/mention.ts";
+import { mentionsEveryone, mentionsOwnName, withoutLeadingMentions } from "../channels/mention.ts";
 import type { Harness, HarnessInfo, HarnessStatus } from "../harness/harness.ts";
 import { checkEnvironment, runCommand } from "../platform/command.ts";
 import { type NetworkProxyController, type ProxyTestResult, testProxyConnection } from "../platform/net.ts";
@@ -2234,12 +2234,7 @@ export class Mingle {
     if (!connection) return false;
     const live = this.live.get(connectionId);
     const me = new Set([live?.bot.id, live?.bot.senderId].filter(Boolean));
-    const own = [
-      live?.bot.name,
-      connection.botName,
-      this.store.agent(connection.agentId)?.name,
-      ...(parent ?? chat).aliases,
-    ];
+    const own = this.namesHere(connection, chat, parent);
     const others = [
       ...this.store
         .mentionCandidates(chat)
@@ -2248,6 +2243,16 @@ export class Mingle {
       ...(inbound.mentions ?? []).filter((m) => !me.has(m.id)).map((m) => m.name),
     ];
     return mentionsOwnName(inbound.text, own, others);
+  }
+
+  /** The names this agent goes by in a chat: its bot's, its own, and the ones the group calls it. */
+  private namesHere(connection: Connection, chat: Chat, parent: Chat | undefined): (string | null | undefined)[] {
+    return [
+      this.live.get(connection.id)?.bot.name,
+      connection.botName,
+      this.store.agent(connection.agentId)?.name,
+      ...(parent ?? chat).aliases,
+    ];
   }
 
   /** One inbound message from a chat app (docs/spec.md 4.2, 4.3, 7.1). */
@@ -2325,6 +2330,13 @@ export class Mingle {
     // another computer that could only write it. As much a mention as one the platform reports.
     const named =
       !inbound.earlier && inbound.mentioned !== true && this.namedInText(connectionId, chat, parent, inbound);
+    // The owner calling on everyone in a group (`@所有人`, `@all`) means this agent too; anyone else
+    // doing so is a notice to the whole group, kept as background (docs/spec.md 4.2).
+    const calledAll =
+      owner &&
+      chat.kind !== "dm" &&
+      !inbound.earlier &&
+      (inbound.mentionAll === true || mentionsEveryone(inbound.text));
     const decision = inbound.earlier
       ? "background"
       : trigger({
@@ -2335,6 +2347,7 @@ export class Mingle {
           addressed:
             inbound.addressedToBot ||
             named ||
+            calledAll ||
             quoted?.direction === "out" ||
             onLiveReply !== undefined ||
             (inbound.chat.followUp === true && this.store.lastSpokeAt(chat.id) !== undefined),
@@ -2450,7 +2463,11 @@ export class Mingle {
       return;
     }
 
-    if (inbound.text.trim() === "/stop" && inbound.sender.id === ownerId) {
+    // `@Alex /stop` in a group is `/stop` too: the text keeps the mention as written.
+    if (
+      inbound.sender.id === ownerId &&
+      withoutLeadingMentions(inbound.text, this.namesHere(connection, chat, parent)) === "/stop"
+    ) {
       this.store.moveInbound([message.id], "reply");
       for (const id of this.replies.openFor(connection.agentId)) this.replies.settle(id, "stopped");
       void this.stopAgent(connection.agentId).then((stopped) =>

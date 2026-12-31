@@ -43,8 +43,12 @@ export function formatMessage(
   if (message.direction === "out" && message.notice) {
     // Mingle's own line in the chat, sent as the bot: the agent did not say it.
     parts.push('from="Mingle"', "notice");
+    if (undelivered(message)) parts.push(message.state);
   } else if (message.direction === "out") {
     parts.push(`from=${quote(opts.agentName ?? "you")}`, "you");
+    // Never shown as said when it did not reach the chat: `failed` was refused, `uncertain` may or
+    // may not have arrived (docs/spec.md 4.2).
+    if (undelivered(message)) parts.push(message.state);
   } else {
     // The name the agent or owner gave them, else the platform's. With neither, no `from`: a platform
     // ID is not a name, and `user=` is how the agent tells people apart and names them.
@@ -66,6 +70,11 @@ export function formatMessage(
     ? `${quoteLines(`${opts.quoted.from}: ${clip(opts.quoted.body, REPLY_QUOTE_CHARS)}`)}\n`
     : "";
   return `[${parts.join(" ")}]\n${quoted}${message.body}`;
+}
+
+/** An outgoing message that is not known to be in the chat: refused, or sent without an answer. */
+function undelivered(message: Message): message is Message & { state: "failed" | "uncertain" } {
+  return message.state === "failed" || message.state === "uncertain";
 }
 
 /** Characters of a replied-to message quoted on delivery; the rest is one `message read` away. */

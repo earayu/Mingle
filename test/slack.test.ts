@@ -420,3 +420,31 @@ describe("slack files", () => {
     });
   });
 });
+
+describe("slack mentions as written (MING-310)", () => {
+  const withBot = async (id: string) => ({ U1: "Zhang San", U2: "Li Si", UBOT: "Alex" })[id] ?? "";
+  const chatter = { type: "message", channel: "C1", channel_type: "channel", user: "U1", ts: "7.0" };
+
+  it("keeps the bot's own mention as its name, where the person wrote it", async () => {
+    const inbound = await toInbound(
+      { ...chatter, text: "find <@UBOT> and <@U2> for this" },
+      "UBOT",
+      withBot,
+      new Set(),
+    );
+    expect(inbound).toMatchObject({ text: "find @Alex and @Li Si for this", mentioned: true });
+  });
+
+  it("reads <!channel>, <!here> and <!everyone> as a call on everyone", async () => {
+    for (const [raw, text] of [
+      ["<!channel> standup", "@channel standup"],
+      ["<!here|here> lunch?", "@here lunch?"],
+      ["<!everyone> heads up", "@everyone heads up"],
+    ] as const) {
+      const inbound = await toInbound({ ...chatter, text: raw }, "UBOT", withBot, new Set());
+      expect(inbound).toMatchObject({ text, mentionAll: true });
+    }
+    const plain = await toInbound({ ...chatter, text: "all good" }, "UBOT", withBot, new Set());
+    expect(plain?.mentionAll).toBeUndefined();
+  });
+});

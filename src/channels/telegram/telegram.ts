@@ -104,6 +104,8 @@ const CAPABILITIES: Capabilities = {
   listMembers: false,
   mentions: true,
   maxTextLength: 4096,
+  // The Bot API sends files of up to 50 MB.
+  maxFileBytes: 50 * 1024 * 1024,
 };
 
 export interface TelegramOptions {

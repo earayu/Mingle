@@ -1,7 +1,7 @@
 import { statSync } from "node:fs";
 import { basename } from "node:path";
 import type { ChannelConnection, ChatRef, Degradation, SendResult } from "../channels/channel.ts";
-import { codeRanges, type Mention, mentionSpots } from "../channels/mention.ts";
+import { codeRanges, EVERYONE, type Mention, mentionSpots } from "../channels/mention.ts";
 import type { Chat, Contact, Message, Store } from "../store/store.ts";
 import { MingleError, notFound } from "./errors.ts";
 import type { LiveReplies } from "./live.ts";
@@ -84,8 +84,9 @@ export class Outbox {
 
   async send(agentId: string, request: SendRequest): Promise<SendReport> {
     const { store } = this;
-    const chat = store.agentChat(agentId, request.chatId);
-    if (!chat) throw notFound("chat", request.chatId);
+    const asked = store.agentChat(agentId, request.chatId);
+    if (!asked) throw notFound("chat", request.chatId);
+    let chat: Chat = asked;
     const connection = store.connection(chat.connectionId);
     const live = this.live(chat.connectionId);
     if (!connection || !live) {
@@ -115,6 +116,7 @@ export class Outbox {
     if (found.unmatched.length && this.roster && (await this.roster(chat).catch(() => false))) found = resolve();
     const mentions = found.mentions.length ? { mentions: found.mentions } : {};
     const chunks = split(text, live.capabilities().maxTextLength);
+    const maxFile = live.capabilities().maxFileBytes;
     let ref: ChatRef = { platformId: chat.platformId, kind: chat.kind, ...(chat.name ? { name: chat.name } : {}) };
     const sent: Message[] = [];
     let thread: string | undefined;
@@ -181,7 +183,9 @@ export class Outbox {
       }
       if (result.kind === "sent") {
         if (result.chat && result.chat !== chat.platformId) {
-          store.renameChatPlatformId(chat.id, result.chat);
+          // The person may have written first under that ID: then the two are one chat.
+          const kept = store.renameChatPlatformId(chat.id, result.chat);
+          chat = store.chat(kept) ?? chat;
           ref = { ...ref, platformId: result.chat };
         }
         if (result.thread) {
@@ -216,13 +220,20 @@ export class Outbox {
         if (!request.notice) this.markAnswered(agentId, chat.id, quoted, request);
         throw new MingleError(
           `send_${result.code}`,
-          `the text was delivered but the file was not${why}: ${failureNext(result.code, "file")}. ` +
+          `the text was delivered but the file was not${why}: ${result.next ?? failureNext(result.code, "file", maxFile)}. ` +
             "Do not send the text again; send only the file with --file and no text, or tell the person it could not be attached",
           502,
         );
       }
       store.setOutboundResult(record.id, "failed", null);
-      throw new MingleError(`send_${result.code}`, `${failureNext(result.code, "message")}${why}`, 502);
+      // A first message to someone that never arrived leaves no empty direct chat behind: the next
+      // try opens it again, and nothing reads as said in the meantime.
+      if (sent.length === 0 && store.isUnopenedDirect(chat.id)) store.deleteChat(chat.id);
+      throw new MingleError(
+        `send_${result.code}`,
+        `${result.next ?? failureNext(result.code, result.code === "too_large" && files ? "file" : "message", maxFile)}${why}`,
+        502,
+      );
     }
     if (!request.notice) this.markAnswered(agentId, chat.id, quoted, request);
     return report("sent");
@@ -310,7 +321,7 @@ export class Outbox {
   }
 }
 
-function failureNext(code: string, what: "message" | "file"): string {
+function failureNext(code: string, what: "message" | "file", maxFileBytes?: number): string {
   switch (code) {
     case "rate_limited":
       return "the chat app is rate limiting; wait a minute before sending again";
@@ -319,7 +330,9 @@ function failureNext(code: string, what: "message" | "file"): string {
         ? "the bot lacks permission to share files here, or the workspace blocks this kind of file"
         : "the bot may have been removed from this chat or lacks permission to post";
     case "too_large":
-      return "the file is too large for this chat app; send a smaller file or a link";
+      return what === "file"
+        ? `the file is too large for this chat app${maxFileBytes ? ` (at most ${sizeText(maxFileBytes)} per file here)` : ""}; send a smaller file, split it, or share a link`
+        : "the message is too large for this chat app; send it in shorter parts";
     case "chat_gone":
       return "this chat no longer exists for the bot";
     default:
@@ -327,8 +340,11 @@ function failureNext(code: string, what: "message" | "file"): string {
   }
 }
 
-/** Group-wide mentions that name no one person. */
-const EVERYONE = new Set(["all", "everyone", "here", "channel", "所有人", "全体成员"]);
+/** A byte count as people say it: "30 MB". */
+function sizeText(bytes: number): string {
+  const mb = bytes / (1024 * 1024);
+  return mb >= 1 ? `${Number.isInteger(mb) ? mb : mb.toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`;
+}
 
 /**
  * Which `@name`s in the text are people on this bot. A name two people share goes to the one who
