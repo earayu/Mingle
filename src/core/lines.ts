@@ -593,6 +593,11 @@ export class Lines {
       this.schedule(line.agentId);
       return;
     }
+    // What came in during the turn and is still unanswered: it may never have been seen.
+    for (const [id, input] of line.steered) {
+      if (store.message(id)?.state === "delivered") line.pending.push(input);
+    }
+    line.steered.clear();
     const open = task.status === "in_progress" && !task.waitingFor;
     // Too full to go on with work still open: a fresh session carries it on from the brief.
     const tooLarge = outcome.kind === "failed" && outcome.failure === "input_too_large";
@@ -621,11 +626,6 @@ export class Lines {
       this.failed(line, task, outcome.reason ?? outcome.failure ?? "the turn failed");
       return;
     }
-    // What came in during the turn and is still unanswered: it may never have been seen.
-    for (const [id, input] of line.steered) {
-      if (store.message(id)?.state === "delivered") line.pending.push(input);
-    }
-    line.steered.clear();
     // Too full to take the next input: a fresh session takes it, from the brief.
     if (line.pending.length && line.session && line.full) {
       await this.letGo(line, false);

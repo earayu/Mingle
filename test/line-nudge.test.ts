@@ -331,6 +331,36 @@ describe("a line that stops short", () => {
     await lines.close();
   });
 
+  it("takes a message steered into a full session's last turn along to the fresh one", async () => {
+    const f = await fake();
+    const { lines, inputs, opens, mingle } = f;
+    const task = f.task();
+    lines.start(task);
+    await until(() => inputs.length === 1);
+    const follow = mingle.store.insertInbound({
+      chatId: task.fromChat as string,
+      platformId: "p-late",
+      senderId: "u1",
+      senderName: "Alice",
+      body: "also add a Notes column",
+      attachments: [],
+      replyTo: task.fromMessage as string,
+      triggers: true,
+      createdAt: Date.now(),
+    });
+    mingle.store.moveInbound([follow?.id as string], "deliver");
+    lines.wake(task.id, "also add a Notes column", follow?.id as string);
+    await until(() => inputs.length === 2);
+    // The turn ends full before it answered: the fresh session gets the message, not just the brief.
+    f.full = true;
+    f.events().onTurnEnded({ kind: "completed" });
+    await until(() => inputs.length === 3);
+    expect(opens.at(-1)).toMatchObject({ resume: null });
+    expect(inputs[2]).toContain("also add a Notes column");
+    expect(inputs[2]).not.toContain("ran out of context");
+    await lines.close();
+  });
+
   it("tries a session that timed out opening once more, and reports one that fails again", async () => {
     const f = await fake();
     const { lines, inputs, opens, notes, mingle } = f;
