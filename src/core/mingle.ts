@@ -99,7 +99,7 @@ import { Lines, type LiveStep, MAX_LINES_RANGE } from "./lines.ts";
 import { BACKOFF_MS, type LinkEffect, type LinkEvent, type LinkState, step, stored } from "./link.ts";
 import { accessText, botBrakeNote, LiveReplies, pausedNote, stopNote } from "./live.ts";
 import { renderManual } from "./manual.ts";
-import { Outbox, type SendReport } from "./outbox.ts";
+import { burstAfter, Outbox, type SendReport } from "./outbox.ts";
 import type { Paths } from "./paths.ts";
 import { NOTE_MAX_BYTES } from "./people.ts";
 import { quietUntil } from "./quiet.ts";
@@ -463,7 +463,8 @@ export class Mingle {
       (id) => this.live.get(id),
       options.retryDelaysMs,
       this.replies,
-      (agentId, messageId) => this.runtimes.get(agentId)?.isQueued(messageId) ?? false,
+      // Not read yet: queued behind the main session's turn, or on its way into a line's.
+      (agentId, messageId) => (this.runtimes.get(agentId)?.isQueued(messageId) ?? false) || this.lines.holds(messageId),
       (connectionId, chats, platformIds) => this.learnedBySiblings(connectionId, chats, platformIds),
       (chat) => this.rosterNow(chat),
     );
@@ -3967,15 +3968,31 @@ export class Mingle {
     if (input.from) {
       const message = this.store.agentMessage(agentId, input.from);
       if (!message) throw notFound("message", input.from);
-      // The line answers it now; the main session is not asked to.
-      this.store.setMessageLine(message.id, task.id);
-      parts.push(renderMessage(this.store, message, { agentName: agent.name }));
+      // The line answers it now, with the rest of what that person sent in one go around it (a line,
+      // then four screenshots): the main session is not asked to, and is not reminded about any of it.
+      for (const m of this.burstOf(agentId, message)) {
+        this.store.setMessageLine(m.id, task.id);
+        parts.push(renderMessage(this.store, m, { agentName: agent.name }));
+      }
     }
     if (!parts.length)
       throw new MingleError("tell_empty", "pass --from <message-id>, a note on standard input, or both");
     if (task.status !== "in_progress") this.store.setTaskStatus(agentId, task.id, "in_progress");
     this.lines.wake(task.id, parts.join("\n\n"));
     return this.store.task(agentId, task.id) as Task;
+  }
+
+  /**
+   * The message and what its sender sent in the same unbroken run around it, oldest first: only
+   * those still waiting on the main session (delivered, on no line), and already read by its model.
+   */
+  private burstOf(agentId: string, message: Message): Message[] {
+    const sender = message.senderId;
+    const open = (m: Message) =>
+      m.state === "delivered" && !m.lineTaskId && !(this.runtimes.get(agentId)?.isQueued(m.id) ?? false);
+    const before = burstAfter(this.store.chatMessages(message.chatId, 50, message.id).reverse(), sender);
+    const after = burstAfter(this.store.chatMessagesAfter(message.chatId, message.id, 50), sender);
+    return [...before.reverse().filter(open), message, ...after.filter(open)];
   }
 
   /**

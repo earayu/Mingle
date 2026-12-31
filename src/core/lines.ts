@@ -237,6 +237,16 @@ export class Lines {
     }
   }
 
+  /**
+   * Whether a line may not have read this message yet: it waits for the line's next turn, or was
+   * steered into the turn under way, which can take it and never act on it.
+   */
+  holds(messageId: string): boolean {
+    for (const line of this.lines.values())
+      if (line.pendingIds.has(messageId) || line.steered.has(messageId)) return true;
+    return false;
+  }
+
   /** Start a new task's line, now or once a line is free. */
   start(task: Task): void {
     this.line(task).pending.push(this.brief(task));

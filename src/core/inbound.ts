@@ -12,6 +12,7 @@ import type { InboundState } from "../store/store.ts";
  *   deliver: received ──▶ delivered
  *   requeue: delivered ──▶ received
  *   give_up: delivered ──▶ unanswered
+ *   pass:    delivered ──▶ ignored
  *   fail:    received, delivered ──▶ failed
  *   hold:    received, delivered ──▶ waiting
  *   resume:  waiting ──▶ received
@@ -43,6 +44,8 @@ export type InboundEvent =
   | "resume"
   /** The turn ended, the agent was nudged once, and it still did not answer. */
   | "give_up"
+  /** A bot's message the turn read and left without a reply: nobody waits on it (docs/spec.md 4.3). */
+  | "pass"
   /** Answered by quoting it (`mingle message reply`, or Mingle answering `/stop`). */
   | "reply"
   /** A plain `mingle message send` to its chat: answers what the agent has seen there. */
@@ -75,6 +78,8 @@ export const INBOUND: Readonly<
   hold: { from: ["received", "delivered"], to: "waiting" },
   resume: { from: ["waiting"], to: "received" },
   give_up: { from: ["delivered"], to: "unanswered" },
+  // A bot does not wait for an answer the way a person does: silence is a fine reply to it.
+  pass: { from: ["delivered"], to: "ignored" },
   // A failed message the agent answers by quoting it was answered: the person has the reply,
   // so it must leave the console's "failed" list.
   reply: { from: ["received", "delivered", "waiting", "unanswered", "failed"], to: "replied" },

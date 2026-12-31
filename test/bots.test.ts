@@ -279,10 +279,14 @@ describe("bots in a chat", () => {
     const first = editedAsk("@alex round 1");
     channel.receive(first); // Duplicate edit counts once.
     await until(() => turns.length === 1);
+    // Each round after the last turn ended: one steered in would be covered by the answer to the one before.
+    const idle = () => until(() => !mingle.runtime(agentId)?.busy);
     for (let i = 2; i <= 5; i++) {
+      await idle();
       ask(`@alex round ${i}`);
       await until(() => turns.length === i);
     }
+    await idle();
     const before = channel.sent.length;
     const stoppedEdit = editedAsk("@alex round 6");
     ask("@alex round 7");
@@ -312,10 +316,13 @@ describe("bots in a chat", () => {
     const ask = (text: string) => channel.receive({ text, sender: bob, addressedToBot: false, mentioned: false });
     channel.receive({ text: "@alex_bot can you check?", addressedToBot: false, mentioned: false });
     await until(() => turns.length === 1);
+    const idle = () => until(() => !mingle.runtime(agentId)?.busy);
     for (let i = 1; i <= 5; i++) {
+      await idle();
       ask(`@Alex round ${i}`);
       await until(() => turns.length === i + 1);
     }
+    await idle();
     ask("@Alex round 6");
     await until(() => channel.sent.some((m) => m.text.includes("back and forth")));
     await new Promise((r) => setTimeout(r, 300));
@@ -438,6 +445,8 @@ describe("bots in a chat", () => {
     channel.filesApart = true;
     channel.receive({ text: "@alex 写个方案，给 Bob 审一下" });
     await until(() => turns.length === 1);
+    // A bot's message steered into a turn that leaves it alone is let go, not reminded about: wait it out.
+    await until(() => !mingle.runtime(agentId)?.busy);
     const chat = mingle.store.agentChats(agentId)[0] as { id: string };
     // The answer goes out as the text and two files: three messages on the platform.
     const dir = mkdtempSync(join(tmpdir(), "mingle-files-"));

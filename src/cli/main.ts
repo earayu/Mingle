@@ -461,13 +461,19 @@ async function agentCommand(group: string, action: string | undefined, args: str
       return true;
     }
     case "task list": {
-      const tasks = await call()<{ id: string; title: string; status: string; fromChat: string | null }[]>(
+      const tasks = await call()<(LineView & { id: string; title: string; fromChat: string | null })[]>(
         "GET",
         `/v1/agent/tasks${flags.all ? "?all=1" : ""}`,
       );
+      // `--json` keeps each task as stored: `status` as before, with `lineState`, `waitingFor`, `progress`.
       print(tasks, () =>
         tasks.length
-          ? tasks.map((t) => `${t.id}  ${t.status}  ${t.title}${t.fromChat ? `  (from ${t.fromChat})` : ""}`).join("\n")
+          ? tasks
+              .map((t) => {
+                const detail = lineDetail(t);
+                return `${t.id}  ${lineLabel(t)}  ${t.title}${t.fromChat ? `  (from ${t.fromChat})` : ""}${detail ? `\n    ${detail}` : ""}`;
+              })
+              .join("\n")
           : "no open tasks",
       );
       return true;
@@ -671,17 +677,21 @@ async function agentCommand(group: string, action: string | undefined, args: str
           status: string;
           line: string | null;
           waitingFor?: string | null;
+          progress?: string | null;
+          lineError?: string | null;
           from: string | null;
           chat?: string | null;
         }[];
       }>("GET", `/v1/agent/whoami${flags.all ? "?all=1" : ""}`);
-      // Resting unfinished: waiting for the answer it asked for, or stopped short (docs/spec.md 4.13).
-      const rest = (t: (typeof me.doing)[number]) =>
-        t.status !== "in_progress" ? t.status : t.waitingFor ? `waiting (${t.waitingFor})` : "paused";
-      const doing = me.doing.map(
-        (t) =>
-          `  ${t.id}  ${t.line === "idle" ? rest(t) : t.line}  ${t.title}  (${t.from ? `from ${t.from}` : `for ${t.chat ?? "-"}`})`,
-      );
+      // Each line with how far it is, so one look tells where all the work stands (docs/spec.md 4.13).
+      const doing = me.doing.flatMap((t) => {
+        const view = { ...t, lineState: t.line };
+        const detail = lineDetail(view);
+        return [
+          `  ${t.id}  ${lineLabel(view)}  ${t.title}  (${t.from ? `from ${t.from}` : `for ${t.chat ?? "-"}`})`,
+          ...(detail ? [`      ${detail}`] : []),
+        ];
+      });
       print(me, () =>
         [
           `${me.name} (${me.harness})`,
@@ -703,6 +713,42 @@ async function agentCommand(group: string, action: string | undefined, args: str
     }
   }
   return false;
+}
+
+/** What `task list` and `whoami` need of a task to say where its line is. */
+interface LineView {
+  status: string;
+  lineState?: string | null;
+  waitingFor?: string | null;
+  progress?: string | null;
+  lineError?: string | null;
+}
+
+/**
+ * Where a task stands, in one word (docs/spec.md 4.13): a line's own state while it works (`running`,
+ * `queued`, `error`), and while it rests unfinished, `waiting` for the answer it asked for (and what
+ * that is) or `paused` short of done. A task with no line, or one that finished, shows its status.
+ */
+function lineLabel(t: LineView): string {
+  if (!t.lineState || t.status === "done" || t.status === "closed") return t.status;
+  if (t.lineState === "idle" || t.lineState === "ended") {
+    if (t.status !== "in_progress") return t.status;
+    return t.waitingFor ? `waiting (${clip(t.waitingFor, 60)})` : "paused";
+  }
+  return t.lineState;
+}
+
+/** The line's latest word, for the line under a task: what went wrong, or how far it is. */
+function lineDetail(t: LineView): string | undefined {
+  if (!t.lineState) return undefined;
+  if (t.lineState === "error" && t.lineError) return `error: ${clip(t.lineError, 120)}`;
+  if (t.status === "done" || t.status === "closed") return undefined;
+  return t.progress ? `progress: ${clip(t.progress, 120)}` : undefined;
+}
+
+function clip(text: string, max: number): string {
+  const line = text.replace(/\s+/g, " ").trim();
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
 }
 
 async function adminCommand(group: string, action: string | undefined, args: string[], flags: Flags): Promise<boolean> {
