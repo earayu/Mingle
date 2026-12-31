@@ -465,16 +465,15 @@ export function toInbound(
 
   let mentioned = false;
   let text = raw;
-  // Remove mentions of this bot, back to front so offsets stay valid.
-  for (const e of [...entities].sort((a, b) => b.offset - a.offset)) {
+  // A mention of this bot stays where the person wrote it, like everyone else's (docs/spec.md 4.2):
+  // cut out, "ask @alexbot about it" would read "ask about it".
+  for (const e of entities) {
     const slice = raw.slice(e.offset, e.offset + e.length);
-    const isMe =
+    if (
       (e.type === "mention" && slice.toLowerCase() === `@${username}`) ||
-      (e.type === "text_mention" && e.user?.id === me.id);
-    if (isMe) {
+      (e.type === "text_mention" && e.user?.id === me.id)
+    )
       mentioned = true;
-      text = text.slice(0, e.offset) + text.slice(e.offset + e.length);
-    }
   }
   // "/stop@MyBot" addresses this bot too; normalise to "/stop".
   if (username) {

@@ -29,6 +29,8 @@ describe("group-wide mentions in text", () => {
     expect(withoutLeadingMentions("@Alex /stop", ["Alex"])).toBe("/stop");
     expect(withoutLeadingMentions("  @猫猫 @Alex   /stop ", ["Alex", "猫猫"])).toBe("/stop");
     expect(withoutLeadingMentions("/stop", ["Alex"])).toBe("/stop");
+    // Telegram: the bot is named "@AlexBot" and people type its username in any case.
+    expect(withoutLeadingMentions("@alexbot /stop", ["@AlexBot"])).toBe("/stop");
     // Someone else's name in front is not the agent's command.
     expect(withoutLeadingMentions("@Bob /stop", ["Alex"])).toBe("@Bob /stop");
     expect(withoutLeadingMentions("@Alexander /stop", ["Alex"])).toBe("@Alexander /stop");
