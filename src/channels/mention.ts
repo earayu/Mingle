@@ -81,3 +81,29 @@ export function codeRanges(text: string): [number, number][] {
   for (const m of text.matchAll(/```[\s\S]*?(?:```|$)|`[^`\n]*`/g)) ranges.push([m.index, m.index + m[0].length]);
   return ranges;
 }
+
+/**
+ * Whether the text @-mentions one of `own` names as plain text, where the chat app reported no
+ * mention: a person typed `@name` without picking it from the list, or a bot on another computer
+ * could only write the name (docs/spec.md 4.2). `others` are the names of everyone else there, so
+ * the longest name written wins (`@Cat - Multica` is someone else, not `@Cat`), and a name both
+ * this agent and someone else go by is nobody's. Code and e-mail addresses never count.
+ */
+export function mentionsOwnName(
+  text: string,
+  own: readonly (string | null | undefined)[],
+  others: readonly (string | null | undefined)[],
+): boolean {
+  if (!text.includes("@")) return false;
+  const clean = (names: readonly (string | null | undefined)[]) =>
+    // A handle shown with its `@` (Telegram's `@name_bot`) is written the same way after one.
+    new Set(names.map((n) => n?.trim().replace(/^@/, "").toLowerCase()).filter((n): n is string => Boolean(n)));
+  const theirs = clean(others);
+  const mine = [...clean(own)].filter((n) => !theirs.has(n));
+  if (!mine.length) return false;
+  const candidates: Mention[] = [
+    ...mine.map((name) => ({ id: "\0self", name })),
+    ...[...theirs].map((name) => ({ id: "\0other", name })),
+  ];
+  return mentionSpots(text, candidates).some((spot) => spot.mention.id === "\0self");
+}

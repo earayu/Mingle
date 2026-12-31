@@ -464,6 +464,18 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
         const raw = message.raw as lark.RawMessageEvent | undefined;
         let resolved = message;
         let forwardedFiles: InboundAttachment[] = [];
+        // A post names whom it mentions by placeholder key, which the SDK reads as a name: read it
+        // again with each key put back to the person's open_id (`postWithOpenIds`).
+        const keyed = raw ? postWithOpenIds(raw) : undefined;
+        if (keyed) {
+          const again = await lark
+            .normalize(keyed, {
+              botIdentity: instance.botIdentity ?? { openId: bot.id, name: bot.name },
+              stripBotMentions: true,
+            })
+            .catch(() => undefined);
+          if (again) resolved = { ...resolved, content: again.content };
+        }
         if (isUnparsedInteractive(resolved, raw) && !extractInteractiveText(raw?.message?.content ?? "")) {
           const fetched = await instance.rawClient.im.v1.message
             .get({ path: { message_id: message.messageId } })
@@ -844,7 +856,11 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
             finish: async (markdown, mentions) => {
               // The asker is mentioned up front, unless the answer already names them.
               const lead = mentions?.some((m) => m.id === options.mention) ? "" : mention;
-              const text = `${lead}${renderMentions(markdown, mentions, (m) => `<at id=${m.id}></at>`)}`;
+              const text = `${lead}${renderMentions(
+                markdown,
+                mentions?.filter((m) => mentionableId(m.id)),
+                (m) => `<at id=${m.id}></at>`,
+              )}`;
               try {
                 await card.finish(text);
               } catch {
@@ -893,7 +909,10 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
                 url: `/open-apis/im/v1/chats/${encodeURIComponent(groupThread(chat.platformId)?.chat ?? chat.platformId)}/members/bots`,
               }))().catch(() => undefined);
             for (const item of bots?.data?.items ?? []) {
-              if (item.bot_id) members.push({ id: item.bot_id, name: item.bot_name ?? "", isBot: true });
+              // The bot list gives each bot's app ID (cli_…), never its open_id: a mention cannot
+              // use it, and as a contact it would only clash with the open_id learned elsewhere.
+              if (item.bot_id && mentionableId(item.bot_id))
+                members.push({ id: item.bot_id, name: item.bot_name ?? "", isBot: true });
             }
           } catch {
             // Not in the chat, a missing im:chat:readonly grant, or a network error: report nobody.
@@ -901,6 +920,8 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
           }
           return members;
         },
+
+        mentionable: mentionableId,
 
         // A bot can write to anyone in its availability range; the chat gets its ID with the first message.
         async openDirect(userId: string) {
@@ -1097,6 +1118,50 @@ function visitCardNode(node: unknown, out: string[]): void {
 }
 
 /** A file or image a message carries, by its key. */
+/**
+ * A post event names each person it @-mentions by the mention's placeholder key
+ * (`{ tag: "at", user_id: "@_user_1" }`), not their open_id. The SDK (1.76.0) looks the at
+ * element up by open_id, misses, and writes `@` + the key, which its own pass then turns into
+ * `@@Name`, or a lone `@` where it strips this bot. The event with those keys put back to the
+ * open_ids the mentions list gives, or undefined when there is nothing to put back. Exported for tests.
+ */
+export function postWithOpenIds(raw: lark.RawMessageEvent): lark.RawMessageEvent | undefined {
+  const message = raw.message;
+  if (message?.message_type !== "post" || !message.content) return undefined;
+  const ids = new Map<string, string>();
+  for (const m of message.mentions ?? []) {
+    const openId = m.id?.open_id;
+    if (m.key && openId) ids.set(m.key, openId);
+  }
+  if (!ids.size) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(message.content);
+  } catch {
+    return undefined;
+  }
+  let changed = false;
+  const visit = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item);
+      return;
+    }
+    if (!node || typeof node !== "object") return;
+    const element = node as Record<string, unknown>;
+    if (element.tag === "at" && typeof element.user_id === "string") {
+      const openId = ids.get(element.user_id);
+      if (openId) {
+        element.user_id = openId;
+        changed = true;
+      }
+      return;
+    }
+    for (const value of Object.values(element)) visit(value);
+  };
+  visit(parsed);
+  return changed ? { ...raw, message: { ...message, content: JSON.stringify(parsed) } } : undefined;
+}
+
 interface Resource {
   readonly type: string;
   readonly fileKey: string;
@@ -1279,7 +1344,6 @@ export function toInbound(
 ): InboundMessage | undefined {
   if (message.senderId === bot.id) return undefined;
   const dm = message.chatType === "p2p";
-  // The SDK strips mentions of this bot; also drop a leftover "@Name" if a client typed it as text.
   const raw = message.raw as lark.RawMessageEvent | undefined;
   let text = message.content;
   if (isUnparsedInteractive(message, raw) && raw?.message?.content) {
@@ -1300,7 +1364,10 @@ export function toInbound(
     if (missing.length) text = [text === "[rich text message]" ? "" : text, ...missing].filter(Boolean).join("\n");
     text = stripParagraphs(text);
   }
-  if (bot.name) text = text.replaceAll(`@${bot.name} `, "").replaceAll(`@${bot.name}`, "");
+  // The SDK strips mentions of this bot; also drop a leftover "@Name" a client typed as text next to
+  // the real one. Without a real mention the typed name stays: it is how the core tells someone
+  // wrote to this bot by name (docs/spec.md 4.2).
+  if (bot.name && message.mentionedBot) text = text.replaceAll(`@${bot.name} `, "").replaceAll(`@${bot.name}`, "");
   text = text.replace(/[ \t]{2,}/g, " ").trim();
 
   const attachments: InboundAttachment[] = [
@@ -1349,7 +1416,19 @@ export function toInbound(
 
 /** `@name` as a post's `md` element writes a mention. */
 function postMentions(markdown: string, mentions: readonly Mention[] | undefined): string {
-  return renderMentions(markdown, mentions, (m) => `<at user_id="${m.id}">${m.name}</at>`);
+  return renderMentions(
+    markdown,
+    mentions?.filter((m) => mentionableId(m.id)),
+    (m) => `<at user_id="${m.id}">${m.name}</at>`,
+  );
+}
+
+/**
+ * Whether a Feishu ID can stand in a mention. App IDs (`cli_…`), which earlier versions stored
+ * from the group's bot list, cannot: Feishu does not resolve `<at user_id="cli_…">`. Exported for tests.
+ */
+export function mentionableId(id: string): boolean {
+  return !id.startsWith("cli_");
 }
 
 type LarkClient = LarkChannelLike["rawClient"];

@@ -225,7 +225,16 @@ function fakeLark() {
       },
       async request({ url }: { url: string }) {
         if (url === "/open-apis/im/v1/chats/oc_1/members/bots")
-          return { code: 0, data: { items: [{ bot_id: "ou_other_bot", bot_name: "值班机器人" }] } };
+          return {
+            code: 0,
+            data: {
+              items: [
+                { bot_id: "ou_other_bot", bot_name: "值班机器人" },
+                // What Feishu really lists: the app ID, which no mention can use.
+                { bot_id: "cli_chick", bot_name: "小鸡毛" },
+              ],
+            },
+          };
         // A group with only this bot in it.
         if (url === "/open-apis/im/v1/chats/oc_solo/members/bots")
           return { code: 0, data: { items: [{ bot_id: "ou_bot", bot_name: "Alex" }] } };
@@ -365,6 +374,12 @@ describe("feishu toInbound", () => {
     expect(toInbound(message({ chatType: "p2p", mentionedBot: false }), bot, undefined)?.addressedToBot).toBe(true);
     expect(toInbound(message({ mentionedBot: false }), bot, undefined)?.addressedToBot).toBe(false);
     expect(toInbound(message({ senderId: "ou_bot" }), bot, undefined)).toBeUndefined();
+  });
+
+  it("keeps a typed @Name when Feishu reported no mention, for the core to read (MING-308)", () => {
+    expect(toInbound(message({ content: "@Alex 看看这个路线", mentionedBot: false }), bot, undefined)?.text).toBe(
+      "@Alex 看看这个路线",
+    );
   });
 
   it("keeps the message and key for each attachment, and strips a typed @Name", () => {
@@ -681,6 +696,9 @@ describe("feishu connection", () => {
       // Bots come from their own list.
       { id: "ou_other_bot", name: "值班机器人", isBot: true },
     ]);
+    // Contacts stored from the bot list by earlier versions take no mention (MING-308).
+    expect(connection.mentionable?.("cli_chick")).toBe(false);
+    expect(connection.mentionable?.("ou_other_bot")).toBe(true);
     expect(lark.memberCalls).toEqual([
       { chatId: "oc_1", pageToken: undefined },
       { chatId: "oc_1", pageToken: "next" },
@@ -1434,6 +1452,74 @@ describe("feishu attachments and history (MING-300)", () => {
     );
     expect(lark.gets).toEqual(["om_old"]);
     expect(received).toHaveLength(5);
+    await connection.close();
+  });
+
+  it("reads a post's @-mentions as one @Name, and leaves no @ where it mentions the bot (MING-308)", async () => {
+    const lark = fakeLark();
+    const channel = feishuChannel({ api: fakeApi({ activated: () => true }), createChannel: () => lark.channel });
+    const received: InboundMessage[] = [];
+    const connection = await channel.connect(
+      { appId: "cli_1", appSecret: "s" },
+      { onMessage: (m) => received.push(m), onState: () => {}, onMembership: () => {} },
+    );
+    // As Feishu pushes a post: each at element names its mention by placeholder key.
+    const post = (id: string, content: unknown[][], mentions: { key: string; id: string; name: string }[]) => ({
+      sender: { sender_id: { open_id: "ou_user" }, sender_type: "user" },
+      message: {
+        message_id: id,
+        chat_id: "oc_1",
+        chat_type: "group",
+        message_type: "post",
+        content: JSON.stringify({ title: "", content }),
+        mentions: mentions.map((m) => ({ key: m.key, id: { open_id: m.id }, name: m.name })),
+      },
+    });
+    const emit = async (raw: ReturnType<typeof post>) => {
+      const event = raw as unknown as sdk.RawMessageEvent;
+      const normalized = await sdk.normalize(event, {
+        botIdentity: { openId: "ou_bot", name: "Alex" },
+        stripBotMentions: true,
+      });
+      await lark.emit("message", { ...normalized, raw: event });
+    };
+    const other = post(
+      "om_p1",
+      [
+        [
+          { tag: "text", text: "来啦来啦！" },
+          { tag: "at", user_id: "@_user_1" },
+          { tag: "text", text: " 看下 `a@@b`" },
+        ],
+      ],
+      [{ key: "@_user_1", id: "ou_chick", name: "小鸡毛" }],
+    );
+    // What the SDK alone makes of it.
+    expect(
+      (
+        await sdk.normalize(other as unknown as sdk.RawMessageEvent, {
+          botIdentity: { openId: "ou_bot", name: "Alex" },
+        })
+      ).content,
+    ).toContain("@@小鸡毛");
+    await emit(other);
+    await emit(
+      post(
+        "om_p2",
+        [
+          [
+            { tag: "at", user_id: "@_user_1" },
+            { tag: "text", text: " 帮我看下" },
+          ],
+        ],
+        [{ key: "@_user_1", id: "ou_bot", name: "Alex" }],
+      ),
+    );
+    await until(() => received.length === 2, 2000);
+    expect(received[0]?.text).toBe("来啦来啦！@小鸡毛 看下 `a@@b`");
+    expect(received[0]?.mentions).toEqual([{ id: "ou_chick", name: "小鸡毛", isBot: false }]);
+    expect(received[1]?.text).toBe("帮我看下");
+    expect(received[1]?.mentioned).toBe(true);
     await connection.close();
   });
 

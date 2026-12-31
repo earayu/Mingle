@@ -15,6 +15,7 @@ import type {
   Platform,
 } from "../channels/channel.ts";
 import { LOCAL_CHAT, LOCAL_OWNER, type LocalChannel, type LocalFile, localChannel } from "../channels/local/local.ts";
+import { mentionsOwnName } from "../channels/mention.ts";
 import type { Harness, HarnessInfo, HarnessStatus } from "../harness/harness.ts";
 import { checkEnvironment, runCommand } from "../platform/command.ts";
 import { type NetworkProxyController, type ProxyTestResult, testProxyConnection } from "../platform/net.ts";
@@ -261,6 +262,8 @@ export interface ProxyPatch {
 /** Variables that give an agent a sign-in of its own, so it does not share the computer's usage limit. */
 /** How long a group's member list stays fresh before an active group is read again. */
 const ROSTER_TTL_MS = 6 * 60 * 60_000;
+/** After a member read that found nobody, how long before a send may try again. */
+const ROSTER_RETRY_MS = 60_000;
 
 export {
   HEAR_BACKOFF_AFTER,
@@ -372,6 +375,9 @@ export class Mingle {
   private readonly pauseNoted = new Set<string>();
   /** When each group's member list was last read into the address book (docs/spec.md 4.2). */
   private readonly rostered = new Map<string, number>();
+  /** Groups whose member list was read this run, and the reads under way, by chat ID. */
+  private readonly rosterRead = new Set<string>();
+  private readonly rosterReading = new Map<string, Promise<boolean>>();
   /** Contacts whose profile was read this run, and the queue the reads go through. */
   private readonly profiled = new Set<string>();
   private profiling: Promise<void> = Promise.resolve();
@@ -457,6 +463,7 @@ export class Mingle {
       this.replies,
       (agentId, messageId) => this.runtimes.get(agentId)?.isQueued(messageId) ?? false,
       (connectionId, chats, platformIds) => this.learnedBySiblings(connectionId, chats, platformIds),
+      (chat) => this.rosterNow(chat),
     );
     this.lines = new Lines({
       store: this.store,
@@ -2048,7 +2055,16 @@ export class Mingle {
     const last = this.rostered.get(chatId);
     if (last !== undefined && Date.now() - last < ROSTER_TTL_MS) return;
     this.rostered.set(chatId, Date.now());
-    void live
+    void this.readRoster(connectionId, chatId, ref);
+  }
+
+  /** Read a group's members into the address book; whether anyone was read. One read per group at a time. */
+  private readRoster(connectionId: string, chatId: string, ref: ChatRef): Promise<boolean> {
+    const live = this.live.get(connectionId);
+    if (!live) return Promise.resolve(false);
+    const reading = this.rosterReading.get(chatId);
+    if (reading) return reading;
+    const read = live
       .listMembers(ref)
       .then((members) => {
         for (const m of members) {
@@ -2058,8 +2074,40 @@ export class Mingle {
           if (m.isBot && !contact.isBot) contact = this.store.setContactBot(contact.id, true) ?? contact;
           if (!contact.isBot) this.learnProfile(connectionId, contact);
         }
+        if (members.length) this.rosterRead.add(chatId);
+        return members.length > 0;
       })
-      .catch((error) => this.log(`could not read the members of ${chatId}: ${(error as Error).message}`));
+      .catch((error) => {
+        this.log(`could not read the members of ${chatId}: ${(error as Error).message}`);
+        return false;
+      })
+      .finally(() => this.rosterReading.delete(chatId));
+    this.rosterReading.set(chatId, read);
+    return read;
+  }
+
+  /**
+   * An agent's message `@`s a name nobody in the address book has: read the group's members now,
+   * unless they were read this run, or a read failed a moment ago (docs/spec.md 4.2). So writing
+   * `@someone` who is not there does not ask the chat app every time. Whether there may be new names.
+   */
+  private async rosterNow(chat: Chat): Promise<boolean> {
+    const live = this.live.get(chat.connectionId);
+    if (chat.kind === "dm" || !live?.capabilities().listMembers) return false;
+    const reading = this.rosterReading.get(chat.id);
+    if (reading) return reading;
+    if (this.rosterRead.has(chat.id)) return false;
+    const last = this.rostered.get(chat.id);
+    if (last !== undefined && Date.now() - last < ROSTER_RETRY_MS) return false;
+    this.rostered.set(chat.id, Date.now());
+    const parent = chat.parentId ? this.store.chat(chat.parentId) : undefined;
+    const ref: ChatRef = {
+      platformId: chat.platformId,
+      kind: chat.kind,
+      ...(chat.name ? { name: chat.name } : {}),
+      ...(parent ? { parent: { platformId: parent.platformId, ...(parent.name ? { name: parent.name } : {}) } } : {}),
+    };
+    return this.readRoster(chat.connectionId, chat.id, ref);
   }
 
   // ------------------------------------------------------------------- inbox
@@ -2166,8 +2214,37 @@ export class Mingle {
       (parent ? this.store.messageByPlatformId(parent.id, inbound.platformId) : undefined);
     if (original?.direction !== "in" || original.senderId !== inbound.sender.id) return;
     if (original.body !== inbound.text) this.store.editInbound(original.id, inbound.text);
-    if (original.awaitingMention && inbound.mentioned && !inbound.earlier && inbound.chat.kind !== "dm")
+    if (!original.awaitingMention || inbound.earlier || inbound.chat.kind === "dm") return;
+    if (inbound.mentioned || (chat && this.namedInText(connectionId, chat, parent || undefined, inbound)))
       return original;
+  }
+
+  /**
+   * Whether a group message names this agent with a plain-text `@` the chat app did not report as
+   * a mention (docs/spec.md 4.2): its bot's name, the agent's, or one the group calls it. The
+   * longest name written wins, so `@Cat - Multica` is not `@Cat`; a name someone else here also
+   * goes by is nobody's; code and e-mail addresses never count.
+   */
+  private namedInText(connectionId: string, chat: Chat, parent: Chat | undefined, inbound: InboundMessage): boolean {
+    if (chat.kind === "dm" || !inbound.text.includes("@")) return false;
+    const connection = this.store.connection(connectionId);
+    if (!connection) return false;
+    const live = this.live.get(connectionId);
+    const me = new Set([live?.bot.id, live?.bot.senderId].filter(Boolean));
+    const own = [
+      live?.bot.name,
+      connection.botName,
+      this.store.agent(connection.agentId)?.name,
+      ...(parent ?? chat).aliases,
+    ];
+    const others = [
+      ...this.store
+        .mentionCandidates(chat)
+        .filter((c) => !me.has(c.platformId) && (live?.mentionable?.(c.platformId) ?? true))
+        .flatMap((c) => [c.personName, c.alias, c.name]),
+      ...(inbound.mentions ?? []).filter((m) => !me.has(m.id)).map((m) => m.name),
+    ];
+    return mentionsOwnName(inbound.text, own, others);
   }
 
   /** One inbound message from a chat app (docs/spec.md 4.2, 4.3, 7.1). */
@@ -2241,6 +2318,10 @@ export class Mingle {
     const replyTo = quoted?.id ?? null;
     // A message from before the bot joined is the group's past: kept for reading, never answered.
     const botTurnLimit = (parent ?? chat).botTurnLimit;
+    // `@name` typed as plain text: a person who did not pick the name from the list, or a bot on
+    // another computer that could only write it. As much a mention as one the platform reports.
+    const named =
+      !inbound.earlier && inbound.mentioned !== true && this.namedInText(connectionId, chat, parent, inbound);
     const decision = inbound.earlier
       ? "background"
       : trigger({
@@ -2250,10 +2331,11 @@ export class Mingle {
           // so is what people say next in a thread that is one conversation, once the agent spoke there.
           addressed:
             inbound.addressedToBot ||
+            named ||
             quoted?.direction === "out" ||
             onLiveReply !== undefined ||
             (inbound.chat.followUp === true && this.store.lastSpokeAt(chat.id) !== undefined),
-          mentioned: inbound.mentioned ?? (chat.kind !== "dm" && inbound.addressedToBot),
+          mentioned: named || (inbound.mentioned ?? (chat.kind !== "dm" && inbound.addressedToBot)),
           // A bot replying straight to what the agent sent hands the work back (docs/spec.md 4.2);
           // talking on in a thread both spoke in is not addressed to either.
           repliedToMe: quoted?.direction === "out" || onLiveReply !== undefined,

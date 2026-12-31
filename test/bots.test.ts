@@ -306,6 +306,63 @@ describe("bots in a chat", () => {
     await until(() => turns.length === 6);
   });
 
+  it("wakes on a plain-text @name the chat app did not report, under the same brake (MING-308)", async () => {
+    const { mingle, channel, agentId, turns } = await setup();
+    // A bot on another computer that could only write the name, and a person who typed it.
+    const ask = (text: string) => channel.receive({ text, sender: bob, addressedToBot: false, mentioned: false });
+    channel.receive({ text: "@alex_bot can you check?", addressedToBot: false, mentioned: false });
+    await until(() => turns.length === 1);
+    for (let i = 1; i <= 5; i++) {
+      ask(`@Alex round ${i}`);
+      await until(() => turns.length === i + 1);
+    }
+    ask("@Alex round 6");
+    await until(() => channel.sent.some((m) => m.text.includes("back and forth")));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(turns).toHaveLength(6);
+    const chat = mingle.store.agentChats(agentId)[0] as { id: string };
+    const stopped = mingle.store.chatMessages(chat.id, 50).find((m) => m.body === "@Alex round 6");
+    expect(stopped?.state).toBe("ignored");
+
+    // A bot that edits its placeholder into a plain-text @name hands work over too.
+    channel.receive({ text: "a person steps in", addressedToBot: false });
+    const placeholder = channel.receive({ text: "Thinking…", sender: bob, addressedToBot: false });
+    channel.receive({ ...placeholder, edited: true, text: "@Alex check staging", mentioned: false });
+    await until(() => turns.length === 7);
+  });
+
+  it("never takes code, an address or a longer name for a plain-text @name (MING-308)", async () => {
+    const { mingle, channel, agentId, turns } = await setup();
+    // Someone else in the group whose name starts with the agent's.
+    channel.receive({
+      text: "hello",
+      sender: { id: "b7", name: "Alex - Multica", isBot: true },
+      addressedToBot: false,
+    });
+    const quiet = (text: string, extra: Partial<Parameters<typeof channel.receive>[0]> = {}) =>
+      channel.receive({ text, addressedToBot: false, mentioned: false, ...extra });
+    quiet("run `@Alex` in the shell");
+    quiet("```\n@Alex\n```");
+    quiet("write to hi@Alex please");
+    quiet("@Alex - Multica 查单");
+    quiet("@Alexander are you there?");
+    // A name someone else here also goes by is nobody's.
+    quiet("@Sam take a look", { mentions: [{ id: "u7", name: "Sam", isBot: false }] });
+    const chat = mingle.store.agentChats(agentId)[0] as { id: string };
+    mingle.alias(agentId, chat.id, "Sam", true);
+    await until(() => mingle.store.chatMessages(chat.id, 20).length === 7);
+    quiet("@Sam take another look");
+    await until(() => mingle.store.chatMessages(chat.id, 20).length === 8);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(turns).toHaveLength(0);
+    expect(mingle.store.chatMessages(chat.id, 20).every((m) => m.state === "ignored")).toBe(true);
+
+    // The group's own name for the agent works when nobody else has it.
+    mingle.alias(agentId, chat.id, "小A", true);
+    quiet("@小A 帮我查一下");
+    await until(() => turns.length === 1);
+  });
+
   it("learns whom a message mentions, so the agent can mention them back (MING-107)", async () => {
     const { mingle, channel, agentId, turns } = await setup();
     channel.receive({
