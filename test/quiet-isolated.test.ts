@@ -325,8 +325,11 @@ describe("reminders for always-on agents", () => {
     await until(() => channel.sent.length === 1);
     await until(() => !mingle.runtime(agentId)?.busy);
 
-    // The agent sets it from its own session; the owner reads and changes it too.
-    const window = around();
+    // The agent sets it from its own session; the owner reads and changes it too. The window and the
+    // times fired below share one clock reading: the CLI calls in between can take seconds on a loaded
+    // host, and "59 minutes on" must stay before the window's minute-rounded end.
+    const now = Date.now();
+    const window = around(now);
     const set = await runCli(env, ["agent", "quiet", window]);
     expect(set.stdout).toContain(`quiet hours ${window}`);
     expect(mingle.store.agent(agentId)?.quietHours).toBe(window);
@@ -337,7 +340,6 @@ describe("reminders for always-on agents", () => {
     expect(viewed.quietHours).toBe(window);
     expect((await admin("PUT", `/v1/admin/agents/${agentId}/quiet`, { window: "08:00-08:00" })).status).toBe(400);
 
-    const now = Date.now();
     const until_ = quietUntil(window, now) as number;
     const every = mingle.store.createReminder({
       agentId,
