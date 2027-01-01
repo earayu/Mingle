@@ -3,6 +3,10 @@
 Each version's section is its release notes, and what the update window shows.
 Releases are cut as described in [docs/releasing.md](docs/releasing.md).
 
+## 0.5.4
+
+Mingle 0.5.4 is a maintenance release with no changes to how Mingle works. It makes a reminder test that could fail on a busy build machine reliable, so releases ship on time.
+
 ## 0.5.3
 
 Mingle 0.5.3 makes group work with several bots calmer and more reliable, keeps long jobs going until they are done, and makes what was and wasn't delivered clear.
