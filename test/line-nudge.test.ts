@@ -1,7 +1,15 @@
 import { join } from "node:path";
 import type { ScriptedTurn } from "@botiverse/oar/testing";
 import { afterEach, describe, expect, it } from "vitest";
-import { LINE_EMPTY_NUDGES, LINE_FULL_ROLLOVERS, LINE_WORK_NUDGES, Lines, substantive } from "../src/core/lines.ts";
+import {
+  LINE_EMPTY_NUDGES,
+  LINE_FULL_ROLLOVERS,
+  LINE_WORK_NUDGES,
+  Lines,
+  lineContract,
+  lineNudge,
+  substantive,
+} from "../src/core/lines.ts";
 import { renderManual } from "../src/core/manual.ts";
 import type { Harness, HarnessEvents, OpenOptions } from "../src/harness/harness.ts";
 import { messageIds, type Rig, rig, runCli, until } from "./helpers.ts";
@@ -137,7 +145,11 @@ describe("a line that stops short", () => {
     await until(() => task && mingle.store.task(agentId, task)?.status === "done");
     expect(line).toHaveLength(2);
     expect(line[1]).toContain(`task ${task} is still in progress`);
-    expect(line[1]).toContain('task wait "<who you are waiting for, and for what>"');
+    expect(line[1]).toContain('task wait "<who you wait for, and for what>"');
+    // Self-contained: where to speak and how to finish, even with the guide compacted away.
+    expect(line[1]).toContain(`"$MINGLE_CLI" message reply ${fromOf(line[0] as string)}`);
+    expect(line[1]).toContain(`"$MINGLE_CLI" task done ${task}`);
+    expect(line[1]).toContain("not seen in any chat");
     expect(channel.sent.map((m) => m.text)).toContain("The CRM base is ready.");
     await until(() => mingle.store.taskById(task)?.lineState === "idle");
     // Done, not nudged again.
@@ -164,9 +176,20 @@ describe("a line that stops short", () => {
       t.say("I'll get to it.");
     });
     const { channel, mingle, agentId, admin } = current;
-    channel.receive({ text: "@Alex build the CRM" });
+    const told: string[] = [];
+    const addNote = mingle.store.addOwnerNote.bind(mingle.store);
+    mingle.store.addOwnerNote = (id, body) => {
+      told.push(body);
+      addNote(id, body);
+    };
+    const asked = channel.receive({ text: "@Alex build the CRM" });
     await until(() => task && line.length === 2);
     await until(() => mingle.store.taskById(task)?.lineState === "idle");
+    // No card to say it stopped: the chat is told, on the message the work is for, and so is the agent.
+    const notice = await until(() => channel.sent.find((m) => m.text.includes("stopped before it was finished")));
+    expect(notice.text).toContain('"Build the CRM"');
+    expect(notice.replyTo).toBe(asked.platformId);
+    expect(told.some((b) => b.includes(`task ${task}`) && b.includes("rests as paused"))).toBe(true);
     // One nudge for a turn that did nothing: no loop.
     await new Promise((r) => setTimeout(r, 150));
     expect(line).toHaveLength(2);
@@ -185,7 +208,11 @@ describe("a line that stops short", () => {
     expect((await admin("POST", `${path}/continue`)).status).toBe(200);
     await until(() => line.length === 3);
     expect(line[2]).toContain("asked you from the console to continue");
+    expect(line[2]).toContain(`"$MINGLE_CLI" task done ${task}`);
     await until(() => mingle.store.taskById(task)?.lineState === "idle");
+    // Stopping short again right after: no second notice.
+    await new Promise((r) => setTimeout(r, 100));
+    expect(channel.sent.filter((m) => m.text.includes("stopped before it was finished"))).toHaveLength(1);
     // The agent can do the same from its session.
     const before = line.length;
     const continued = await runCli(mainEnv, ["task", "continue", task]);
@@ -275,6 +302,33 @@ describe("a line that stops short", () => {
     f.events().onTurnEnded({ kind: "completed", empty: true });
     await until(() => mingle.store.taskById(task.id)?.lineState === "idle");
     expect(inputs).toHaveLength(8);
+    await lines.close();
+  });
+
+  it("keeps a line going that ends a turn after every small step, well past twenty", async () => {
+    const f = await fake();
+    const { lines, inputs, mingle } = f;
+    const task = f.task();
+    lines.start(task);
+    await until(() => inputs.length === 1);
+    for (let i = 1; i <= 40; i++) {
+      // A table at a time, reported in the same command.
+      f.events().onAction?.(
+        "Bash",
+        JSON.stringify({ command: `python3 table${i}.py && "$MINGLE_CLI" task status "table ${i} done"` }),
+      );
+      f.events().onTurnEnded({ kind: "completed" });
+      await until(() => inputs.length === i + 1);
+    }
+    expect(mingle.store.taskById(task.id)?.lineState).toBe("running");
+    expect(inputs.at(-1)).toContain(`task done ${task.id}`);
+    // A turn that only talks is told once more, then the line rests.
+    f.events().onAction?.("Bash", JSON.stringify({ command: '"$MINGLE_CLI" task status "still on it"' }));
+    f.events().onTurnEnded({ kind: "completed" });
+    await until(() => inputs.length === 42);
+    f.events().onTurnEnded({ kind: "completed" });
+    await until(() => mingle.store.taskById(task.id)?.lineState === "idle");
+    expect(inputs).toHaveLength(42);
     await lines.close();
   });
 
@@ -426,6 +480,33 @@ describe("a line that stops short", () => {
     expect(substantive('"$MINGLE_CLI" task status "half way"')).toBe(false);
     expect(substantive("/opt/mingle/cli.js whoami", "/opt/mingle/cli.js")).toBe(false);
     expect(substantive('"$MINGLE_CLI" task done t1')).toBe(true);
+  });
+
+  it("counts a command that works and reports in one go as work, and a message body never as a command", () => {
+    const cmd = (command: string) => JSON.stringify({ command });
+    expect(substantive(cmd('python3 work.py && "$MINGLE_CLI" task status "tables built"'))).toBe(true);
+    expect(substantive(cmd('"$MINGLE_CLI" task status "start"; node build.mjs'))).toBe(true);
+    expect(substantive(cmd('node a.mjs || "$MINGLE_CLI" message send --to c1'))).toBe(true);
+    expect(substantive(cmd('"$MINGLE_CLI" whoami\nls -la'))).toBe(true);
+    // Only talk, with the scene set or separators inside quotes and heredocs.
+    expect(substantive(cmd('cd /w && "$MINGLE_CLI" task status "step 1; step 2 && more"'))).toBe(false);
+    expect(substantive(cmd('export A=1; "$MINGLE_CLI" task status "x" && "$MINGLE_CLI" whoami'))).toBe(false);
+    expect(
+      substantive(cmd(`"$MINGLE_CLI" message reply m1 <<'MSG'\nDone; tables are built\nrm -rf nothing here\nMSG`)),
+    ).toBe(false);
+    expect(substantive(cmd('"$MINGLE_CLI" task status "a" && "$MINGLE_CLI" task done t1'))).toBe(true);
+    // Another tool that mentions the CLI (a file written with it in) did work.
+    expect(substantive(JSON.stringify({ file_path: "run.sh", content: '"$MINGLE_CLI" whoami' }))).toBe(true);
+  });
+
+  it("gives every line input that restarts work the same few lines it must not lose", () => {
+    const text = lineNudge({ id: "t1", fromMessage: null, fromChat: "c1", threadChat: "c9" });
+    expect(text).toContain('"$MINGLE_CLI" message send --to c9');
+    expect(text).toContain('"$MINGLE_CLI" task done t1');
+    expect(text).toContain("task wait");
+    expect(lineContract({ id: "t2", fromMessage: "m5", fromChat: "c1", threadChat: null })).toContain(
+      '"$MINGLE_CLI" message reply m5',
+    );
   });
 
   it("tells a line to keep working until done, and to say what it waits for before it stops", () => {

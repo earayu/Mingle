@@ -97,9 +97,9 @@ import {
 } from "./hearing.ts";
 import { createHome, memorySize, readRole, writeRole } from "./home.ts";
 import { slugify } from "./ids.ts";
-import { Lines, type LiveStep, MAX_LINES_RANGE } from "./lines.ts";
+import { Lines, type LiveStep, lineContract, MAX_LINES_RANGE } from "./lines.ts";
 import { BACKOFF_MS, type LinkEffect, type LinkEvent, type LinkState, step, stored } from "./link.ts";
-import { accessText, botBrakeNote, LiveReplies, pausedNote, stopNote } from "./live.ts";
+import { accessText, botBrakeNote, LiveReplies, pausedNote, stalledNote, stopNote } from "./live.ts";
 import { renderManual } from "./manual.ts";
 import { burstAfter, Outbox, type SendReport } from "./outbox.ts";
 import type { Paths } from "./paths.ts";
@@ -346,6 +346,8 @@ export class Mingle {
   private readonly replies: LiveReplies;
   /** Background tasks that had their own progress card (`openTaskCard`), the latest few hundred. */
   private readonly taskCards = new Set<string>();
+  /** When each task's chat was last told its work rests unfinished (`stalledNotice`). */
+  private readonly stalledNotices = new Map<string, number>();
   readonly adminToken = randomBytes(24).toString("base64url");
   private apiUrl = "";
   private readonly runtimes = new Map<string, AgentRuntime>();
@@ -514,7 +516,14 @@ export class Mingle {
         const open = outcome === "unanswered" && task?.status === "in_progress" && task.lineState !== "ended";
         if (open && task.waitingFor) this.replies.wait(lineScope(taskId), task.waitingFor);
         const how = open ? (task.waitingFor ? "asked" : "stalled") : outcome;
-        for (const id of this.replies.openForScope(lineScope(taskId))) this.replies.settle(id, how);
+        const cards = this.replies.openForScope(lineScope(taskId));
+        const shown = this.replies.shows(cards);
+        for (const id of cards) this.replies.settle(id, how);
+        // Unfinished work that runs again (continued, retried, or a follow-up) opens its card again;
+        // only an answer that took the card's place keeps a trailing `task done` from opening one.
+        if (task && task.status === "in_progress" && task.lineState !== "ended") this.taskCards.delete(taskId);
+        // Resting unfinished with no card to say so: the chat would hear nothing at all.
+        if (how === "stalled" && task && !shown) this.stalledNotice(task);
       },
       log: (line) => this.log(line),
     });
@@ -3782,12 +3791,10 @@ export class Mingle {
     if (task.lineState !== "idle" || task.status === "closed" || task.status === "done")
       throw new MingleError("task_not_paused", "only unfinished work that is not running can be continued", 409);
     if (task.status !== "in_progress") this.store.setTaskStatus(agent.id, task.id, "in_progress");
-    this.lines.wake(
-      task.id,
-      task.waitingFor
-        ? `[mingle] The owner asked you from the console to go on without waiting for: ${task.waitingFor}. Continue where you left off and finish the task.`
-        : "[mingle] The owner asked you from the console to continue. Continue where you left off and finish the task.",
-    );
+    const why = task.waitingFor
+      ? `[mingle] The owner asked you from the console to go on without waiting for: ${task.waitingFor}. Continue where you left off and finish the task.`
+      : "[mingle] The owner asked you from the console to continue. Continue where you left off and finish the task.";
+    this.lines.wake(task.id, `${why}\n${lineContract(task)}`);
     this.log(`${agent.name}: owner continued task ${task.id}`);
     return this.store.task(agent.id, task.id) as Task;
   }
@@ -3802,7 +3809,7 @@ export class Mingle {
     if (task.status !== "in_progress") this.store.setTaskStatus(agent.id, task.id, "in_progress");
     this.lines.wake(
       task.id,
-      `[mingle] The owner asked you to try this task again from the console. It stopped with: ${task.lineError ?? "an error"}. Continue where you left off.`,
+      `[mingle] The owner asked you to try this task again from the console. It stopped with: ${task.lineError ?? "an error"}. Continue where you left off.\n${lineContract(task)}`,
     );
     this.log(`${agent.name}: owner retried task ${task.id}`);
     return this.store.task(agent.id, task.id) as Task;
@@ -4017,7 +4024,8 @@ export class Mingle {
    * line's steps, `task status` and `task wait` show there, and its answer takes the card's place.
    */
   openTaskCard(taskId: string): void {
-    // Once per task: after its answer took the card's place, a last `task done` opens no new one.
+    // Once per run of the work: after its answer took the card's place, a last `task done` opens no
+    // new one. Work that rested unfinished or failed and runs again is let open one more (`onSettled`).
     if (this.taskCards.has(taskId)) return;
     const task = this.store.taskById(taskId);
     if (!task?.fromMessage || task.threadChat || task.status !== "in_progress") return;
@@ -4037,6 +4045,36 @@ export class Mingle {
       this.taskCards.delete(oldest);
     }
     this.reopenReply(task.agentId, message, live, { scope, title: task.title, progress: task.progress });
+  }
+
+  /**
+   * A background task rests unfinished and no progress card is there to say so (the chat has cards
+   * off, its app has none, or the card was closed): Mingle tells the chat itself, as a notice that
+   * quotes the message the work is for, so a reply to it picks the work up (docs/spec.md 4.13
+   * "等回复与已暂停"), and the main session hears of it. At most once per task in `STALLED_NOTICE_MS`.
+   */
+  private stalledNotice(task: Task): void {
+    const now = Date.now();
+    const last = this.stalledNotices.get(task.id);
+    if (last !== undefined && now - last < STALLED_NOTICE_MS) return;
+    const chatId = task.threadChat ?? task.fromChat;
+    const chat = chatId ? this.store.chat(chatId) : undefined;
+    const connection = chat && this.store.connection(chat.connectionId);
+    if (!chat || !connection || !this.live.has(connection.id)) return;
+    this.stalledNotices.delete(task.id);
+    this.stalledNotices.set(task.id, now);
+    while (this.stalledNotices.size > TASK_CARDS_KEPT) {
+      const oldest = this.stalledNotices.keys().next().value;
+      if (oldest === undefined) break;
+      this.stalledNotices.delete(oldest);
+    }
+    const replyTo = !task.threadChat && task.fromMessage ? task.fromMessage : undefined;
+    this.note(connection.id, chat, stalledNote(connection.platform, task.title), replyTo);
+    this.store.addOwnerNote(
+      task.agentId,
+      `[mingle] The work on task ${task.id} (${quoteNote(task.title)}) stopped before it was finished, without task done or task wait, and rests as paused. The chat was told that a reply, or Continue in the console, picks it up; nothing more is needed from you unless someone asks about it.`,
+    );
+    this.log(`line ${task.id}: rests unfinished with no card; told chat ${chat.id}`);
   }
 
   /** A line says how far it is, where it has no thread to say it in: the console shows it, and its card. */
@@ -4161,6 +4199,9 @@ function firstLine(text: string): string {
   const line = text.trim().split("\n", 1)[0]?.trim() ?? "";
   return line.length > 120 ? `${line.slice(0, 119)}…` : line;
 }
+
+/** A task's chat is told its work rests unfinished (`stalledNotice`) at most this often. */
+const STALLED_NOTICE_MS = 10 * 60_000;
 
 /** How many tasks `openTaskCard` remembers having opened a card for. */
 const TASK_CARDS_KEPT = 500;

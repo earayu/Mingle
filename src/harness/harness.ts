@@ -62,6 +62,13 @@ export interface OpenOptions {
   /** Previous session id. When the harness no longer has it, a fresh session opens instead. */
   readonly resume?: string | null;
   readonly appendSystemPrompt: string;
+  /**
+   * A few lines the session must never lose, for a harness that takes no appended system prompt: its
+   * guide rides on the first message of a new session only, and a compacted (or long-resumed)
+   * context may no longer hold it. Sent again with the next input after the harness compacted the
+   * context, and with the first input of a resumed session.
+   */
+  readonly reminder?: string;
   readonly env: Readonly<Record<string, string>>;
 }
 
@@ -862,6 +869,10 @@ export function oarHarness(source: RuntimeSource = defaultRuntimes, options: { v
           cacheWrite: now.cacheWrite - base.cacheWrite,
         });
       };
+      /** The guide rides on messages, not on the system prompt: compaction can take it away. */
+      const guideInMessages = !canAppend && !keptGuide;
+      /** The next input carries `options.reminder`: the context was compacted, or resumed. */
+      let remind = guideInMessages && resumed && Boolean(options.reminder);
       session.events((event) => {
         if (event.kind === "exited") {
           const running = turn;
@@ -956,6 +967,8 @@ export function oarHarness(source: RuntimeSource = defaultRuntimes, options: { v
             break;
           }
           case "compaction_ended":
+            // The first message, with the guide in it, may be gone from the context now.
+            if (event.outcome === "completed" && guideInMessages && options.reminder) remind = true;
             events.onCompaction?.(event.outcome, event.trigger, event.reason);
             break;
           case "tool_call_started":
@@ -974,8 +987,12 @@ export function oarHarness(source: RuntimeSource = defaultRuntimes, options: { v
         id: session.id,
         resumed,
         async deliver(text, inputId) {
-          const result = await session.deliver(primer + text, { inputId, origin: { kind: "user", source: "mingle" } });
-          if (result.landed !== "rejected") primer = "";
+          const lead = primer || (remind && options.reminder ? `${options.reminder.trim()}\n\n` : "");
+          const result = await session.deliver(lead + text, { inputId, origin: { kind: "user", source: "mingle" } });
+          if (result.landed !== "rejected") {
+            primer = "";
+            remind = false;
+          }
           return result.landed === "rejected"
             ? { outcome: "rejected", reason: `${result.code}: ${result.reason}` }
             : { outcome: result.landed };

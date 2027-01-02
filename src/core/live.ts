@@ -39,6 +39,8 @@ const TEXT = {
     waitingReply: "等待你回复",
     needsFromYou: "需要确认：",
     stalled: "没做完就停下了，回复这条消息我会接着做。",
+    stalledNote: (title: string) =>
+      `「${title}」还没做完就停下了。直接回复这条消息，或在 Mingle 里点「继续」，我会接着做。`,
     seconds: (n: number) => `${n} 秒`,
     minutes: (m: number, s: number) => `${m} 分 ${s} 秒`,
     answeredBelow: "已回复，见下方消息。",
@@ -93,6 +95,8 @@ const TEXT = {
     waitingReply: "Waiting for your reply",
     needsFromYou: "Needs from you: ",
     stalled: "Stopped before finishing. Reply here and I'll pick it up.",
+    stalledNote: (title: string) =>
+      `"${title}" stopped before it was finished. Reply to this message, or press Continue in Mingle, and I'll pick it up.`,
     seconds: (n: number) => `${n}s`,
     minutes: (m: number, s: number) => `${m}m ${s}s`,
     answeredBelow: "Answered below.",
@@ -185,6 +189,15 @@ export function accessText(platform: Platform): {
     },
     claimed: t.claimed,
   };
+}
+
+/**
+ * What Mingle says in the chat when a background task rests unfinished and no progress card is
+ * there to say it (docs/spec.md 4.13 "等回复与已暂停"). The title is cut to stay one short line.
+ */
+export function stalledNote(platform: Platform, title: string): string {
+  const flat = title.replace(/\s+/g, " ").trim();
+  return TEXT[langFor(platform)].stalledNote(flat.length > 40 ? `${flat.slice(0, 40)}…` : flat);
 }
 
 /** What Mingle tells a chat that writes to a paused agent, in the chat's language. */
@@ -481,6 +494,8 @@ interface Entry {
    */
   inFlight: Promise<void> | undefined;
   closed: boolean;
+  /** A live message is there in the chat (it started); without one, only a reaction shows. */
+  shown: boolean;
 }
 
 export class LiveReplies {
@@ -542,6 +557,7 @@ export class LiveReplies {
       tick: undefined,
       inFlight: undefined,
       closed: false,
+      shown: false,
     };
     // Keep reactions and failure delivery, but never create a message we would need to withdraw.
     if (connection.startLive && (chat.kind === "dm" || input.groupProgress !== false)) {
@@ -558,7 +574,8 @@ export class LiveReplies {
         .then((live) => {
           // No live reply here (none could start, or the chat takes none): nothing to keep moving.
           if (!live) clearInterval(entry.tick);
-          else if (live.platformId) this.keepCard(input.agentId, chat.platformId, live.platformId, input.messageId);
+          else entry.shown = true;
+          if (live?.platformId) this.keepCard(input.agentId, chat.platformId, live.platformId, input.messageId);
           return live;
         });
       this.startTick(entry);
@@ -757,6 +774,11 @@ export class LiveReplies {
   isOpen(messageId: string): boolean {
     const entry = this.entries.get(messageId);
     return Boolean(entry && !entry.closed);
+  }
+
+  /** Whether any of these replies shows a live message in its chat, not only a reaction. */
+  shows(messageIds: readonly string[]): boolean {
+    return messageIds.some((id) => this.entries.get(id)?.shown === true);
   }
 
   /** Open replies of an agent, e.g. to settle them all when its turn fails. */

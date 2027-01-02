@@ -887,12 +887,10 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
 
         async download(attachment: InboundAttachment, toPath: string) {
           if (!channel) throw new Error("the Feishu connection is not ready");
-          const [messageId, type, fileKey] = attachment.id.split("|");
-          const response = await channel.rawClient.im.v1.messageResource.get({
-            path: { message_id: messageId ?? "", file_key: fileKey ?? "" },
-            params: { type: type === "image" ? "image" : "file" },
-          });
-          await response.writeFile(toPath);
+          const raw = channel.rawClient;
+          await downloadResource(attachment.id, toPath, (messageId, fileKey, type) =>
+            raw.im.v1.messageResource.get({ path: { message_id: messageId, file_key: fileKey }, params: { type } }),
+          );
         },
 
         async listMembers(chat: ChatRef) {
@@ -1310,9 +1308,34 @@ function attachment(messageId: string, r: Resource, index: number): InboundAttac
 }
 
 /**
+ * Fetch a file by its handle: `messageId|type|fileKey`, and for a file in a forwarded chat record a
+ * fourth part, the forwarded message itself. The message a forwarded file was first sent in can sit
+ * in a chat the bot is not in, where Feishu refuses it (HTTP 400): the forwarded message the bot did
+ * receive is tried once then. Exported for tests.
+ */
+export async function downloadResource(
+  handle: string,
+  toPath: string,
+  get: (
+    messageId: string,
+    fileKey: string,
+    type: "image" | "file",
+  ) => Promise<{ writeFile(path: string): Promise<unknown> }>,
+): Promise<void> {
+  const [messageId = "", kind, fileKey = "", rootId] = handle.split("|");
+  const type = kind === "image" ? "image" : "file";
+  try {
+    await (await get(messageId, fileKey, type)).writeFile(toPath);
+  } catch (error) {
+    if (!rootId || rootId === messageId) throw error;
+    await (await get(rootId, fileKey, type)).writeFile(toPath);
+  }
+}
+
+/**
  * Every file and image in a forwarded chat record (`merge_forward`), the SDK reports none. Each is
- * downloaded through the forwarded message it is in, so its handle carries that message's ID.
- * Exported for tests.
+ * downloaded through the forwarded message it is in, so its handle carries that message's ID, and
+ * the forwarded record's own (`rootId`) to fall back on (`downloadResource`). Exported for tests.
  */
 export function forwardedAttachments(items: readonly ListedMessage[], rootId: string): InboundAttachment[] {
   const out: InboundAttachment[] = [];
@@ -1320,7 +1343,8 @@ export function forwardedAttachments(items: readonly ListedMessage[], rootId: st
   for (const item of items) {
     if (!item.message_id || item.message_id === rootId || item.deleted) continue;
     for (const r of contentResources(item.msg_type, item.body?.content)) {
-      const handle = attachment(item.message_id, r, out.length);
+      const own = attachment(item.message_id, r, out.length);
+      const handle = { ...own, id: `${own.id}|${rootId}` };
       if (seen.has(handle.id)) continue;
       seen.add(handle.id);
       out.push(handle);
