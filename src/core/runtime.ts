@@ -17,6 +17,13 @@ import { redact } from "./lines.ts";
 import { type ToolSubject, toolSubject } from "./live.ts";
 import { renderManual } from "./manual.ts";
 
+/**
+ * What the main session is reminded of after its context was compacted, where its guide rode on the
+ * first message only (a harness with no appended system prompt): nobody reads its plain text.
+ */
+export const MAIN_REMINDER =
+  '[mingle] Reminder: text you write here is not seen in any chat. Answer with "$MINGLE_CLI" message reply <message-id>, or "$MINGLE_CLI" message send --to <chat>, with the message on standard input.';
+
 export interface RuntimeDeps {
   readonly store: Store;
   readonly harness: Harness;
@@ -964,6 +971,7 @@ export class AgentRuntime {
         cwd: this.deps.homeDir,
         resume: fresh ? null : agent.sessionId,
         appendSystemPrompt: renderManual(agent.name, readRole(this.deps.homeDir), process.platform, Object.keys(own)),
+        reminder: MAIN_REMINDER,
         // Mingle's own variables win over the agent's; agent variables win over global proxy defaults.
         env: { ...this.deps.baseEnv?.(), ...own, ...this.deps.env() },
       },

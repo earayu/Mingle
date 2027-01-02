@@ -97,10 +97,12 @@ export const SETTLE_MS = 15_000;
  *   once (`LINE_EMPTY_NUDGES`); if the turn after that does no work either, the line rests as paused,
  *   so it does not spend its owner's quota in a loop. The console offers to continue it.
  * - A turn that did real work resets that count and is told to carry on again, up to
- *   `LINE_WORK_NUDGES` times per input it was handed, a bound for a line that runs away.
+ *   `LINE_WORK_NUDGES` times per input it was handed: a bound for a line that runs away, wide enough
+ *   for a model that ends a turn after every small step of a long job (a table at a time). A line
+ *   that stops working is caught by the empty-turn count and `LINE_STALL_MS` long before it.
  */
 export const LINE_EMPTY_NUDGES = 1;
-export const LINE_WORK_NUDGES = 20;
+export const LINE_WORK_NUDGES = 120;
 
 /**
  * How many times one input's work moves to a fresh session when the line's context is full and its
@@ -126,27 +128,125 @@ export function transient(message: string): boolean {
   return TRANSIENT.test(message);
 }
 
+/** Shell words that only set the scene for the command after them: they move no work of their own. */
+const SCENE = /^(?:cd|pushd|popd|export|set|unset|source|\.|true|:)(?:\s|$)|^[A-Za-z_][A-Za-z0-9_]*=\S*$/;
+
+/** The command a shell tool ran, out of its input as the harness reported it (JSON, or the command). */
+function commandOf(input: string): string | undefined {
+  const text = input.trim();
+  if (!text.startsWith("{")) return text;
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown>;
+    for (const key of ["command", "cmd", "script"]) {
+      const value = parsed[key];
+      if (typeof value === "string") return value;
+      if (Array.isArray(value) && value.every((v) => typeof v === "string")) return value.join(" ");
+    }
+    // Another tool (a file written, a search, an MCP call): it worked on something of its own.
+    return undefined;
+  } catch {
+    return text;
+  }
+}
+
 /**
- * Whether a finished tool call moved the work: anything but a `mingle` command that only talks or
- * looks (`message send`, `task status`, `whoami`…). `task done` and `task wait` settle the turn on
- * their own.
+ * A shell command cut into what runs one after another (`&&`, `||`, `;`, `&`, a new line), quotes and
+ * heredoc bodies left whole: a message body is never taken for a command.
+ */
+export function shellSteps(command: string): string[] {
+  const text = command.replace(
+    /<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1([^\n]*)\n[\s\S]*?(?:\n[ \t]*\2[ \t]*(?=\n|$)|$)/g,
+    (_m, _q, _tag, rest: string) => `<<BODY${rest}`,
+  );
+  const steps: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | undefined;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i] as string;
+    if (quote) {
+      current += c;
+      if (c === "\\" && quote === '"' && i + 1 < text.length) current += text[++i];
+      else if (c === quote) quote = undefined;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      quote = c;
+      current += c;
+      continue;
+    }
+    if (c === "\\" && i + 1 < text.length) {
+      current += c + text[++i];
+      continue;
+    }
+    const two = text.slice(i, i + 2);
+    if (two === "&&" || two === "||") {
+      steps.push(current);
+      current = "";
+      i++;
+      continue;
+    }
+    // A lone `&` (not `>&`, `&>`): what runs after it is a step of its own too.
+    if (c === ";" || c === "\n" || (c === "&" && text[i - 1] !== ">" && text[i + 1] !== ">")) {
+      steps.push(current);
+      current = "";
+      continue;
+    }
+    current += c;
+  }
+  steps.push(current);
+  return steps.map((step) => step.trim()).filter(Boolean);
+}
+
+/**
+ * Whether a finished tool call moved the work: any tool but a shell command, and any shell command
+ * with at least one step that is not a `mingle` command that only talks or looks (`message send`,
+ * `task status`, `whoami`…). `python3 work.py && "$MINGLE_CLI" task status "…"` did work; `task done`
+ * and `task wait` settle the turn on their own.
  */
 export function substantive(input: string | undefined, cliPath?: string): boolean {
   if (!input) return true;
-  const mingle =
-    input.includes("MINGLE_CLI") || (cliPath !== undefined && cliPath.length >= 6 && input.includes(cliPath));
-  if (!mingle) return true;
-  return /\btask\s+(done|wait)\b/.test(input);
+  const isMingle = (step: string) =>
+    step.includes("MINGLE_CLI") || (cliPath !== undefined && cliPath.length >= 6 && step.includes(cliPath));
+  if (!isMingle(input)) return true;
+  const command = commandOf(input);
+  if (command === undefined) return true;
+  return shellSteps(command).some((step) => {
+    if (isMingle(step)) return /\btask\s+(done|wait)\b/.test(step);
+    return !SCENE.test(step);
+  });
+}
+
+/**
+ * The few lines a line must never lose (docs/spec.md 4.13): where what it says goes, how it finishes,
+ * and how it waits. Self-contained, with the task's own message and chat, because a session with no
+ * appended system prompt had its guide only in its first input, which a compacted or long-resumed
+ * context may no longer hold.
+ */
+export function lineContract(task: Pick<Task, "id" | "fromMessage" | "fromChat" | "threadChat">): string {
+  const chat = task.threadChat ?? task.fromChat;
+  const say = task.fromMessage
+    ? `"$MINGLE_CLI" message reply ${task.fromMessage}`
+    : `"$MINGLE_CLI" message send --to ${chat ?? "<chat>"}`;
+  return [
+    `- Text you write here is not seen in any chat. To give the person the result or ask them something, run ${say} with the message on standard input.`,
+    `- When the whole task is done, run "$MINGLE_CLI" task done ${task.id} with a summary on standard input.`,
+    `- If you asked someone and cannot go on without their answer, run "$MINGLE_CLI" task wait "<who you wait for, and for what>", then end your turn.`,
+  ].join("\n");
+}
+
+/** What a line's session is reminded of after its context was compacted, or when it is resumed. */
+export function lineReminder(task: Pick<Task, "id" | "fromMessage" | "fromChat" | "threadChat">): string {
+  return `[mingle] You work on task ${task.id} in the background. Remember:\n${lineContract(task)}`;
 }
 
 /** What a line that moved to a fresh session because the old one was full is told. */
-function rolloverNote(taskId: string, why: string): string {
-  return `[mingle] Your previous session on task ${taskId} ran out of context (${why}) and was closed; this is a fresh one. Check what is already done (your working directory, the thread above, your last progress) and carry on from there until "$MINGLE_CLI" task done ${taskId}.`;
+function rolloverNote(task: Task, why: string): string {
+  return `[mingle] Your previous session on task ${task.id} ran out of context (${why}) and was closed; this is a fresh one. Check what is already done (your working directory, the thread above, your last progress) and carry on from there.\n${lineContract(task)}`;
 }
 
 /** What a line that stopped short is told (docs/spec.md 4.13). */
-export function lineNudge(taskId: string): string {
-  return `[mingle] Your turn ended, but task ${taskId} is still in progress and you did not run "task done" or "task wait". Saying "On it" and ending your turn stops this session: nobody wakes you again. Carry on with the work now, until you finish with "$MINGLE_CLI" task done ${taskId}. If you really cannot go on until someone answers a question you already asked in the chat, run "$MINGLE_CLI" task wait "<who you are waiting for, and for what>" and end your turn.`;
+export function lineNudge(task: Pick<Task, "id" | "fromMessage" | "fromChat" | "threadChat">): string {
+  return `[mingle] Your turn ended, but task ${task.id} is still in progress and you did not run "task done" or "task wait". Saying "On it" and ending your turn stops this session: nobody wakes you again. Carry on with the work now.\n${lineContract(task)}`;
 }
 
 interface Line {
@@ -231,7 +331,7 @@ export class Lines {
       if (task.lineState === "running") {
         this.wake(
           task.id,
-          "[mingle] Your work on this task was interrupted (Mingle restarted, or the owner paused and resumed you). Continue where you left off.",
+          `[mingle] Your work on this task was interrupted (Mingle restarted, or the owner paused and resumed you). Continue where you left off.\n${lineContract(task)}`,
         );
       } else this.schedule(task.agentId);
     }
@@ -499,6 +599,7 @@ export class Lines {
       effort: agent.effort,
       cwd: dir,
       appendSystemPrompt: this.deps.manual(agent, task),
+      reminder: lineReminder(task),
       env,
     };
     // The owner's variables, the proxy (it can carry a password) and the line's token; not Mingle's
@@ -624,7 +725,7 @@ export class Lines {
         this.deps.log?.(
           `line ${task.id}: session full (${line.full}) with the task open; carrying on in a fresh one (${line.rollovers})`,
         );
-        line.pending.push(rolloverNote(task.id, line.full));
+        line.pending.push(rolloverNote(task, line.full));
         await this.letGo(line, false);
         void this.run(line, true);
         return;
@@ -671,7 +772,7 @@ export class Lines {
         `line ${task.id}: turn ended with the task open and no task wait; nudging (${line.nudges}${line.acted ? "" : ", no work"})`,
       );
       const gen = line.generation;
-      const result = await line.session.deliver(lineNudge(task.id), randomUUID()).catch((error: Error) => ({
+      const result = await line.session.deliver(lineNudge(task), randomUUID()).catch((error: Error) => ({
         outcome: "rejected" as const,
         reason: error.message,
       }));

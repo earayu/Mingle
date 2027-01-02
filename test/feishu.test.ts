@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChannelEvents, ConnectionState, InboundMessage, OnboardingEvent } from "../src/channels/channel.ts";
 import {
   BOT_MESSAGES_SCOPES,
+  downloadResource,
   extractInteractiveText,
   FEISHU_SCOPES,
   type FeishuApi,
@@ -1586,8 +1587,8 @@ describe("feishu attachments and history (MING-300)", () => {
       },
     ];
     expect(forwardedAttachments(items as never, "om_fw")).toEqual([
-      { id: "om_c1|file|file_om_c1", name: "CRM.docx" },
-      { id: "om_c2|image|img_c2", name: "image-2.png", mime: "image/png" },
+      { id: "om_c1|file|file_om_c1|om_fw", name: "CRM.docx" },
+      { id: "om_c2|image|img_c2|om_fw", name: "image-2.png", mime: "image/png" },
     ]);
     expect(readableForwarded(items as never)[3]).toMatchObject({ msg_type: "text" });
 
@@ -1613,12 +1614,36 @@ describe("feishu attachments and history (MING-300)", () => {
     );
     const forwarded = received.at(-1);
     expect(forwarded?.platformId).toBe("om_fw");
-    expect(forwarded?.attachments.map((a) => a.id)).toEqual(["om_c1|file|file_om_c1", "om_c2|image|img_c2"]);
+    expect(forwarded?.attachments.map((a) => a.id)).toEqual([
+      "om_c1|file|file_om_c1|om_fw",
+      "om_c2|image|img_c2|om_fw",
+    ]);
     expect(forwarded?.text).toContain('name="CRM.docx"');
     expect(forwarded?.text).toContain("构建结果\n");
     expect(forwarded?.text).toContain("部署成功");
     expect(forwarded?.text).not.toContain("[interactive card]");
     await connection.close();
+  });
+
+  it("downloads a forwarded file through the forwarded record when its own message is refused", async () => {
+    const calls: string[] = [];
+    const written: string[] = [];
+    const get = async (messageId: string, fileKey: string, type: "image" | "file") => {
+      calls.push(`${messageId}|${type}|${fileKey}`);
+      if (messageId === "om_c2") throw new Error("Request failed with status code 400");
+      return { writeFile: async (path: string) => written.push(`${messageId}->${path}`) };
+    };
+    await downloadResource("om_c2|image|img_c2|om_fw", "/x/a.png", get);
+    expect(calls).toEqual(["om_c2|image|img_c2", "om_fw|image|img_c2"]);
+    expect(written).toEqual(["om_fw->/x/a.png"]);
+
+    // An old three-part handle, and a file of the message itself: no second try.
+    calls.length = 0;
+    await expect(downloadResource("om_c2|file|f1", "/x/b", get)).rejects.toThrow("400");
+    await expect(downloadResource("om_c2|file|f1|om_c2", "/x/b", get)).rejects.toThrow("400");
+    expect(calls).toEqual(["om_c2|file|f1", "om_c2|file|f1"]);
+    await downloadResource("om_ok|file|f2", "/x/c", get);
+    expect(written.at(-1)).toBe("om_ok->/x/c");
   });
 
   it("turns the SDK's chat queue off, and keeps a file and the text after it as two messages in order", async () => {

@@ -340,6 +340,81 @@ describe("a background task's own card", () => {
     expect(channel.lives.filter((l) => l.replyTo === asked.platformId)).toHaveLength(2);
   });
 
+  it("opens its card again when work that stopped short is continued, and becomes its answer", async () => {
+    let task = "";
+    let from = "";
+    const acked = Promise.withResolvers<void>();
+    current = await rig(
+      async (t) => {
+        if (isLine(t)) {
+          if (t.input.includes("[task=")) {
+            task = taskOf(t.input);
+            from = fromOf(t.input);
+            await acked.promise;
+            await t.tool("Read", JSON.stringify({ file_path: "/Users/me/docs/spec.docx" }));
+            return;
+          }
+          if (t.input.includes("asked you from the console to continue")) {
+            await t.tool("Bash", JSON.stringify({ command: "node build.mjs" }));
+            await runCli(env(t), ["message", "reply", from], "The CRM is ready.");
+            await runCli(env(t), ["task", "done", task], "Built it.");
+            return;
+          }
+          // Told to carry on, it only talks.
+          t.say("I'll get to it.");
+          return;
+        }
+        for (const id of messageIds(t.input)) {
+          await runCli(env(t), ["task", "run", "Build the CRM", "--from", id], "Build it from the spec.");
+          await runCli(env(t), ["message", "reply", id], "On it.");
+          acked.resolve();
+        }
+      },
+      { live: true, owner: "u1" },
+    );
+    const { channel, mingle, agentId, admin } = current;
+    const dm = { platformId: "dm-u1", kind: "dm" as const, name: "Zhang San" };
+    const asked = channel.receive({ chat: dm, text: "Build the CRM from the spec" });
+    const cards = () => channel.lives.filter((l) => l.replyTo === asked.platformId);
+    const first = await until(() => cards()[1]);
+    await until(() => mingle.store.taskById(task)?.lineState === "idle");
+    await until(() => first.final?.includes("Stopped before finishing"));
+    // The card said it: no extra notice in the chat.
+    expect(channel.sent.filter((m) => m.text.includes("stopped before it was finished"))).toHaveLength(0);
+
+    expect((await admin("POST", `/v1/admin/agents/${agentId}/tasks/${task}/continue`)).status).toBe(200);
+    const again = await until(() => cards()[2]);
+    await until(() => again.final === "The CRM is ready.");
+    await until(() => mingle.store.taskById(task)?.status === "done");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(cards()).toHaveLength(3);
+  });
+
+  it("tells the chat when work rests unfinished with no card of its own", async () => {
+    let task = "";
+    current = await rig(
+      async (t) => {
+        if (isLine(t)) {
+          if (t.input.includes("[task=")) task = taskOf(t.input);
+          t.say("I'll get to it.");
+          return;
+        }
+        for (const id of messageIds(t.input)) {
+          await runCli(env(t), ["task", "run", "Build the CRM", "--from", id], "Build it from the spec.");
+          await runCli(env(t), ["message", "reply", id], "On it.");
+        }
+      },
+      { live: false, owner: "u1" },
+    );
+    const { channel, mingle } = current;
+    const dm = { platformId: "dm-u1", kind: "dm" as const, name: "Zhang San" };
+    const asked = channel.receive({ chat: dm, text: "Build the CRM from the spec" });
+    await until(() => task && mingle.store.taskById(task)?.lineState === "idle");
+    const notice = await until(() => channel.sent.find((m) => m.text.includes("stopped before it was finished")));
+    expect(notice.replyTo).toBe(asked.platformId);
+    expect(notice.text).toContain("Continue");
+  });
+
   it("freezes into a waiting card on task wait, and a reply to that card wakes the line", async () => {
     let task = "";
     const line: string[] = [];

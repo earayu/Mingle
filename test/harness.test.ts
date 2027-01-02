@@ -502,6 +502,69 @@ describe("declared option refusals", () => {
     expect(sent[0]).toBe("hello");
   });
 
+  it("reminds a session without an appended prompt after compaction and on resume", async () => {
+    const opened: Record<string, unknown>[] = [];
+    const sent: string[] = [];
+    let emit: (event: Record<string, unknown>) => void = () => {};
+    const runtime = {
+      ...scriptedRuntime({ id: "codex", turn: () => {} }),
+      refusedSessionOptions: { appendSystemPrompt: "fixture refusal" },
+      installation: async () => ({ kind: "available", via: "bundled" }),
+      session: async (_install: unknown, sessionOptions: Record<string, unknown>) => {
+        opened.push(sessionOptions);
+        return {
+          ...fakeSession(),
+          events: (listener: (event: Record<string, unknown>) => void) => {
+            emit = (event) => listener({ agentPath: [], ...event });
+            return () => {};
+          },
+          deliver: async (text: string) => {
+            sent.push(text);
+            return { landed: "prompted" };
+          },
+        } as unknown as Session;
+      },
+    } as unknown as Runtime;
+    const harness = oarHarness({ require: () => runtime });
+    const REMINDER = "[mingle] Remember: task done t1";
+    const fresh = await harness.open(
+      { harness: "codex", cwd: cwd(), appendSystemPrompt: PROMPT, reminder: REMINDER, env: ENV },
+      events,
+    );
+    await fresh.deliver("hello", "i1");
+    await fresh.deliver("again", "i2");
+    // The guide rides on the first message; no reminder beside it, and none while nothing was compacted.
+    expect(sent[0]).toContain(PROMPT.trim());
+    expect(sent[0]).not.toContain(REMINDER);
+    expect(sent[1]).toBe("again");
+    emit({ kind: "compaction_ended", outcome: "failed", trigger: "threshold" });
+    await fresh.deliver("still", "i3");
+    expect(sent[2]).toBe("still");
+    emit({ kind: "compaction_ended", outcome: "completed", trigger: "threshold" });
+    await fresh.deliver("next", "i4");
+    await fresh.deliver("after", "i5");
+    expect(sent[3]).toBe(`${REMINDER}\n\nnext`);
+    expect(sent[4]).toBe("after"); // once per compaction
+
+    const resumed = await harness.open(
+      { harness: "codex", cwd: cwd(), appendSystemPrompt: PROMPT, reminder: REMINDER, env: ENV, resume: "s-old" },
+      events,
+    );
+    await resumed.deliver("back", "i6");
+    expect(sent[5]).toBe(`${REMINDER}\n\nback`);
+    expect(sent[5]).not.toContain(PROMPT.trim());
+  });
+
+  it("never sends the reminder where the guide is the system prompt", async () => {
+    const { runtime, sent } = recording({});
+    const session = await oarHarness({ require: () => runtime }).open(
+      { harness: "codex", cwd: cwd(), appendSystemPrompt: PROMPT, reminder: "[mingle] R", env: ENV, resume: "s-old" },
+      events,
+    );
+    await session.deliver("hello", "i1");
+    expect(sent).toEqual(["hello"]);
+  });
+
   it("does not block a refusal Mingle never sends", async () => {
     const runtime = refused({ outputSchema: "fixture refusal" });
     const entry = (await oarHarness({ require: () => runtime }).available()).find((h) => h.id === "codex");
