@@ -3,6 +3,15 @@
 Each version's section is its release notes, and what the update window shows.
 Releases are cut as described in [docs/releasing.md](docs/releasing.md).
 
+## 0.5.5
+
+Mingle 0.5.5 keeps long jobs on track with every brain and makes sure a job never stops without telling you.
+
+- Long jobs on brains that don't take a system prompt, such as Kimi, no longer lose track after the conversation is compacted or resumed. Mingle reminds the agent how to reply and finish through Mingle, so it keeps talking to you and closes the job properly instead of waiting for a manual Continue.
+- Jobs that do their work in scripts are recognized as making progress, and Mingle keeps a busy job going much longer before stepping in. Jobs that do nothing are still stopped.
+- If a job stops unfinished without a progress card, the chat now gets a notice and the main session is told. A job that runs again after stopping or failing can show its progress card again.
+- Feishu: files inside forwarded chat records download reliably, even when the platform refuses the direct download.
+
 ## 0.5.4
 
 Mingle 0.5.4 is a maintenance release with no changes to how Mingle works. It makes a reminder test that could fail on a busy build machine reliable, so releases ship on time.
